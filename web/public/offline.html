@@ -1,0 +1,209 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <meta name="theme-color" content="#ffffff" />
+    <title>Axon · 连接恢复中</title>
+    <style>
+      :root {
+        --bg: #ffffff;
+        --surface: #f6f7f9;
+        --border: #e6e8ee;
+        --text: #181a20;
+        --muted: #6c7384;
+        --btn-bg: #111318;
+        --btn-fg: #ffffff;
+        --ok: #10b981;
+        --amber: #f59e0b;
+      }
+      @media (prefers-color-scheme: dark) {
+        :root:not([data-theme-mode="light"]) {
+          --bg: #111318;
+          --surface: #171a22;
+          --border: rgba(255, 255, 255, 0.1);
+          --text: #f1f3f8;
+          --muted: #98a1b3;
+          --btn-bg: #f3f4f8;
+          --btn-fg: #0c0e12;
+        }
+      }
+      :root[data-theme-mode="dark"] {
+        --bg: #111318;
+        --surface: #171a22;
+        --border: rgba(255, 255, 255, 0.1);
+        --text: #f1f3f8;
+        --muted: #98a1b3;
+        --btn-bg: #f3f4f8;
+        --btn-fg: #0c0e12;
+      }
+      * {
+        box-sizing: border-box;
+      }
+      html,
+      body {
+        margin: 0;
+        padding: 0;
+        width: 100%;
+        height: 100%;
+        background: var(--bg);
+        color: var(--text);
+        font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        padding: env(safe-area-inset-top, 16px) 20px env(safe-area-inset-bottom, 16px);
+      }
+      .card {
+        width: 100%;
+        max-width: 420px;
+        border-radius: 16px;
+        border: 1px solid var(--border);
+        background: var(--surface);
+        padding: 28px 24px;
+        text-align: center;
+      }
+      .logo {
+        width: 56px;
+        height: 56px;
+        margin: 0 auto 16px;
+        display: block;
+      }
+      h1 {
+        margin: 0 0 8px;
+        font-size: 18px;
+        font-weight: 600;
+      }
+      p {
+        margin: 0 0 18px;
+        font-size: 13.5px;
+        line-height: 1.6;
+        color: var(--muted);
+      }
+      .status {
+        display: inline-flex;
+        align-items: center;
+        gap: 8px;
+        font-size: 12px;
+        color: var(--muted);
+        padding: 6px 12px;
+        border-radius: 999px;
+        border: 1px solid var(--border);
+        background: var(--bg);
+        margin-bottom: 18px;
+      }
+      .dot {
+        width: 8px;
+        height: 8px;
+        border-radius: 999px;
+        background: var(--amber);
+        animation: pulse 1.6s ease-in-out infinite;
+      }
+      .dot.ok {
+        background: var(--ok);
+        animation: none;
+      }
+      @keyframes pulse {
+        0%, 100% { opacity: 0.4; transform: scale(0.92); }
+        50% { opacity: 1; transform: scale(1.08); }
+      }
+      .btn {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        gap: 6px;
+        width: 100%;
+        height: 40px;
+        border-radius: 10px;
+        border: none;
+        background: var(--btn-bg);
+        color: var(--btn-fg);
+        font-size: 14px;
+        font-weight: 600;
+        cursor: pointer;
+      }
+      .btn:active {
+        opacity: 0.88;
+      }
+    </style>
+    <script>
+      (function () {
+        try {
+          var t = localStorage.getItem("axon-theme") || "";
+          var dark = t === "agy-dark" || t === "midnight-dark" || t === "dark";
+          if (t) {
+            document.documentElement.setAttribute("data-theme-mode", dark ? "dark" : "light");
+            var meta = document.querySelector('meta[name="theme-color"]');
+            if (meta) meta.setAttribute("content", dark ? "#111318" : "#ffffff");
+          }
+        } catch (e) {}
+      })();
+    </script>
+  </head>
+  <body>
+    <main class="card" role="main">
+      <svg class="logo" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none" aria-hidden="true">
+        <defs>
+          <linearGradient id="axon-bg" x1="8" y1="6" x2="56" y2="58" gradientUnits="userSpaceOnUse">
+            <stop offset="0%" stop-color="#3B5BDB"/>
+            <stop offset="100%" stop-color="#5C7CFA"/>
+          </linearGradient>
+        </defs>
+        <rect x="4" y="4" width="56" height="56" rx="16" fill="url(#axon-bg)"/>
+        <path d="M19 47L32 17L45 47" stroke="#FFFFFF" stroke-width="4.5" stroke-linecap="round" stroke-linejoin="round"/>
+        <path d="M23.5 37H40.5" stroke="#BAC8FF" stroke-width="3.6" stroke-linecap="round"/>
+        <circle cx="32" cy="17" r="4" fill="#FFFFFF"/>
+        <circle cx="19" cy="47" r="3.2" fill="#EDF2FF"/>
+        <circle cx="45" cy="47" r="3.2" fill="#EDF2FF"/>
+        <circle cx="32" cy="37" r="2.8" fill="#FFFFFF"/>
+      </svg>
+      <h1>暂时无法连接到 Axon 控制面</h1>
+      <p>当前网络可能处于离线状态，或云端 <code>axond</code> 正在进行零损自升级重启。恢复后将自动重新载入页面。</p>
+      <div class="status" id="status-pill">
+        <span class="dot" id="status-dot"></span>
+        <span id="status-text">正在自动探测服务连通性…</span>
+      </div>
+      <button type="button" class="btn" id="retry-btn">立即重新连接</button>
+    </main>
+    <script>
+      (function () {
+        var dot = document.getElementById("status-dot");
+        var text = document.getElementById("status-text");
+        var btn = document.getElementById("retry-btn");
+        var checking = false;
+        var baseMeta = document.querySelector('meta[name="axon-base-path"]');
+        var basePath = (baseMeta && baseMeta.getAttribute("content") ? baseMeta.getAttribute("content") : "").replace(/\/+$/, "");
+        var healthzUrl = basePath + "/healthz";
+
+        function probe() {
+          if (checking) return;
+          checking = true;
+          text.textContent = "正在探测 " + healthzUrl + " …";
+          fetch(healthzUrl, { cache: "no-store" })
+            .then(function (resp) {
+              if (resp && resp.ok) {
+                dot.classList.add("ok");
+                text.textContent = "服务已恢复，正在重新进入 Axon…";
+                window.location.reload();
+                return;
+              }
+              text.textContent = "服务正在启动（HTTP " + resp.status + "），稍后重试…";
+            })
+            .catch(function () {
+              text.textContent = navigator.onLine
+                ? "等待 Axon 控制面响应，每 4 秒自动重试…"
+                : "当前设备离线，网络恢复后将自动重连…";
+            })
+            .finally(function () {
+              checking = false;
+            });
+        }
+
+        btn.addEventListener("click", probe);
+        window.addEventListener("online", probe);
+        setInterval(probe, 4000);
+        setTimeout(probe, 1200);
+      })();
+    </script>
+  </body>
+</html>

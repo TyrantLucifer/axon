@@ -1,0 +1,55 @@
+{
+  "name": "axon-cli",
+  "version": "0.1.0",
+  "description": "Axon Personal Super Agent Control Plane — CLI & Daemon (macOS & Linux)",
+  "license": "Apache-2.0",
+  "homepage": "https://tyrantlucifer.github.io/axon/",
+  "keywords": [
+    "ai-agent",
+    "coding-agent",
+    "claude-code",
+    "codex",
+    "gemini-cli",
+    "pi-coding-agent",
+    "mcp",
+    "orchestrator",
+    "control-plane"
+  ],
+  "bin": {
+    "axon": "bin/cli.js",
+    "axond": "bin/axond.js"
+  },
+  "scripts": {
+    "postinstall": "node install.js",
+    "test": "node --test *.test.js"
+  },
+  "files": [
+    "bin/",
+    "binaries/",
+    "install.js",
+    "install.sh",
+    "platform.js"
+  ],
+  "os": [
+    "darwin",
+    "linux"
+  ],
+  "cpu": [
+    "arm64",
+    "x64"
+  ],
+  "engines": {
+    "node": ">=18"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/TyrantLucifer/axon.git"
+  },
+  "bugs": {
+    "url": "https://github.com/TyrantLucifer/axon/issues"
+  },
+  "publishConfig": {
+    "registry": "https://registry.npmjs.org",
+    "access": "public"
+  }
+}

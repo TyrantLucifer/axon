@@ -1,0 +1,140 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Release tag / SemVer (e.g. v0.1.0)"
+        required: false
+
+permissions:
+  contents: write
+  packages: write
+
+jobs:
+  release-artifacts:
+    name: Build Binaries, GitHub Release & npm (axon-cli)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.23.10"
+          cache: true
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+          cache-dependency-path: web/package-lock.json
+          registry-url: "https://registry.npmjs.org"
+
+      - name: Resolve version
+        id: ver
+        run: |
+          RAW="${{ github.event.inputs.version || github.ref_name }}"
+          TAG="${RAW#refs/tags/}"
+          if [[ ! "$TAG" =~ ^v ]]; then TAG="v${TAG}"; fi
+          VER="${TAG#v}"
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "version=${VER}" >> "$GITHUB_OUTPUT"
+
+      - name: Build embedded Web UI
+        working-directory: web
+        run: |
+          npm ci
+          npm run build
+
+      - name: Cross-compile release archives
+        env:
+          VERSION: ${{ steps.ver.outputs.version }}
+          TAG: ${{ steps.ver.outputs.tag }}
+        run: |
+          COMMIT="$(git rev-parse --short HEAD)"
+          BUILD_TIME="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          LDFLAGS="-s -w -X github.com/TyrantLucifer/axon/internal/version.Version=${VERSION} -X github.com/TyrantLucifer/axon/internal/version.Commit=${COMMIT} -X github.com/TyrantLucifer/axon/internal/version.BuildTime=${BUILD_TIME}"
+          mkdir -p dist/releases
+          for target in "darwin arm64 darwin-arm64" "darwin amd64 darwin-amd64" "linux amd64 linux-amd64" "linux arm64 linux-arm64"; do
+            read -r goos goarch suffix <<<"$target"
+            stage="dist/stage-${suffix}"
+            mkdir -p "$stage"
+            CGO_ENABLED=0 GOOS="$goos" GOARCH="$goarch" go build -trimpath -buildvcs=false -ldflags "$LDFLAGS" -o "${stage}/axon" ./cmd/axon
+            CGO_ENABLED=0 GOOS="$goos" GOARCH="$goarch" go build -trimpath -buildvcs=false -ldflags "$LDFLAGS" -o "${stage}/axond" ./cmd/axond
+            cp LICENSE README.md "$stage/"
+            tar -C "$stage" -czf "dist/releases/axon-${TAG}-${suffix}.tar.gz" axon axond LICENSE README.md
+          done
+          (cd dist/releases && sha256sum *.tar.gz > checksums.txt)
+          ls -lh dist/releases
+
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: |
+            dist/releases/*.tar.gz
+            dist/releases/checksums.txt
+
+      - name: Pack & publish axon-cli to npm (when NPM_TOKEN secret is set)
+        env:
+          AXON_VERSION: ${{ steps.ver.outputs.version }}
+          NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: |
+          if [ -n "${NPM_TOKEN:-}" ]; then
+            ./scripts/release-npm.sh --publish
+          else
+            ./scripts/release-npm.sh --pack
+            echo "NPM_TOKEN not configured; packed axon-cli tarball without publishing."
+          fi
+
+  docker:
+    name: Build & Push Docker Image (GHCR)
+    needs: release-artifacts
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up QEMU
+        uses: docker/setup-qemu-action@v3
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Log in to GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Extract metadata
+        id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ghcr.io/tyrantlucifer/axon
+          tags: |
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}}
+            type=raw,value=latest
+
+      - name: Build and push image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: deploy/docker/Dockerfile
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}

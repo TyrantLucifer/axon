@@ -1,0 +1,17 @@
+# Changelog
+
+All notable changes to **Axon** are documented in this file.
+
+## [v0.1.0] - 2026-12-24
+
+Initial open-source release of **Axon** under the Apache License 2.0.
+
+### Highlights
+- **Core Control Plane (`axond` + `axon`)**: Event-driven Go microkernel with `CanonicalSession`, append-only JSONL event logs, SQLite WAL persistence, and embedded React + TypeScript Web Console.
+- **6 Universal Coding Agent Engines**: First-class unmodified CLI support for **Claude Code** (`claude`), **Codex** (`codex`), **Pi** (`pi`), **Gemini CLI** (`gemini`), **Antigravity CLI** (`agy`), and **DeepSeek Harness** (`dsh`), including cross-engine `/switch` handoff, dynamic model catalogs, native quota telemetry, and local session history discovery.
+- **Super Agent & Subagent Delegation**: Built-in specialist presets (`@mr-reviewer`, `@incident-triage`, `@architect`, `@tech-writer`, `@rsi`), parallel delegation fan-in, and extensible Command Kernel (`/explain`, `/todo`, `/send`, `/memo`, `/case`, custom `~/.axon/commands/*.md`).
+- **OneMemory Shared MCP Vault**: Built-in `/mcp` endpoint exposing `corp`/`general` zone-scoped long-term memory, semantic/FTS recall, and shared Skills & MCP extension management.
+- **Multi-Node Yamux Mesh**: Join remote macOS/Linux hosts via `axon node join` with live PTY terminal streaming and remote workspace delegation.
+- **Official Feishu / Lark Bot Integration**: Zero-config OAuth 2.0 Device Flow QR app registration (`axon feishu setup --qr`), official WebSocket bot interactive cards, rate-limited whitelist signal ingestion, and guarded outbound messaging.
+- **Pragmatic Compliance Routing & Model Providers**: User-sovereign `warn`/`strict` routing rules and centralized BYO API provider sync with `0600` credential isolation.
+- **Zero-Loss Self-Upgrade & Easy Deployment**: Graceful session drain → canary health probe → atomic swap → automatic rollback, plus zero-dependency `scripts/install.sh`, `axon-cli` npm package, and multi-stage Docker image.

@@ -1,0 +1,73 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  verify:
+    name: Go, Web UI, Architecture & OSS Audit
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.23.10"
+          cache: true
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+          cache-dependency-path: web/package-lock.json
+
+      - name: Check Go formatting
+        run: |
+          UNFMT=$(gofmt -l cmd internal web/embed.go)
+          if [ -n "$UNFMT" ]; then
+            echo "Unformatted Go files:"
+            echo "$UNFMT"
+            exit 1
+          fi
+
+      - name: Verify architecture invariants (A1-A6)
+        run: bash scripts/arch_check.sh
+
+      - name: Run OSS leak audit
+        run: bash scripts/oss_audit.sh
+
+      - name: Go vet
+        run: go vet ./...
+
+      - name: Go unit & race tests
+        run: go test -race -count=1 ./...
+
+      - name: Web UI install, typecheck, tests & production build
+        working-directory: web
+        run: |
+          npm ci
+          npm test
+          npm run build
+
+      - name: npm CLI wrapper tests
+        run: npm test --prefix npm
+
+      - name: Build binaries with embedded Web UI
+        run: |
+          mkdir -p bin
+          go build -o bin/axond ./cmd/axond
+          go build -o bin/axon ./cmd/axon
+          ./bin/axond --version
+          ./bin/axon version

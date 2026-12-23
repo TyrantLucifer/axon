@@ -1,0 +1,29 @@
+# Binaries & build outputs
+/bin/
+/dist/
+/output/
+*.exe
+*.out
+*.test
+
+# Local runtime state & secrets
+.axon/
+configs/config.local.json
+configs/config.local.yaml
+*.db
+*.db-shm
+*.db-wal
+
+# Frontend & npm CLI staging
+web/node_modules
+web/dist/*
+!web/dist/index.html
+npm/binaries/
+
+# Worktrees & OS artifacts
+.worktrees/
+.DS_Store
+*.swp
+*.swo
+.idea/
+.vscode/

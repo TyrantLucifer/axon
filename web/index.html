@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <meta name="application-name" content="Axon" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="default" />
+    <meta name="apple-mobile-web-app-title" content="Axon" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="theme-color" content="#ffffff" />
+    <link rel="manifest" href="/manifest.webmanifest" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png" />
+    <title>Axon · 个人智能体中枢</title>
+    <script>
+      (function () {
+        try {
+          var raw = localStorage.getItem("axon-theme") || "agy-light";
+          var id = raw === "dark" ? "agy-dark" : raw === "light" ? "agy-light" : raw;
+          var colors = {
+            "agy-light": "#ffffff",
+            "paper-light": "#f6f5f1",
+            "mist-light": "#f8fafc",
+            "agy-dark": "#111318",
+            "midnight-dark": "#111318"
+          };
+          if (!colors[id]) id = "agy-light";
+          var dark = id === "agy-dark" || id === "midnight-dark";
+          var root = document.documentElement;
+          root.setAttribute("data-theme", id);
+          root.setAttribute("data-theme-mode", dark ? "dark" : "light");
+          root.style.colorScheme = dark ? "dark" : "light";
+          var themeMeta = document.querySelector('meta[name="theme-color"]');
+          if (themeMeta) themeMeta.setAttribute("content", colors[id]);
+          var iosBar = document.querySelector('meta[name="apple-mobile-web-app-status-bar-style"]');
+          if (iosBar) iosBar.setAttribute("content", dark ? "black" : "default");
+        } catch (e) {}
+      })();
+    </script>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>

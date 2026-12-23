@@ -1,0 +1,785 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Axon — Your 24/7 Personal Super Agent Control Plane</title>
+  <meta name="description" content="Unify Claude Code, Codex, Pi, Gemini CLI, Antigravity CLI, and DeepSeek Harness into one event-driven Go microkernel — orchestrate seamlessly from Web Console, Terminal TUI (axon attach), and Feishu / Lark." />
+  <meta name="theme-color" content="#060912" />
+
+  <!-- Open Graph / Social -->
+  <meta property="og:type" content="website" />
+  <meta property="og:title" content="Axon — Your 24/7 Personal Super Agent Control Plane" />
+  <meta property="og:description" content="Unify Claude Code, Codex, Pi, Gemini CLI, Antigravity CLI, and DeepSeek Harness into one event-driven Go microkernel. Orchestrate across Web Console, Terminal TUI, and Feishu / Lark." />
+  <meta property="og:image" content="og-card.svg" />
+  <meta property="og:url" content="https://tyrantlucifer.github.io/axon/" />
+  <meta name="twitter:card" content="summary_large_image" />
+  <meta name="twitter:title" content="Axon — Your 24/7 Personal Super Agent Control Plane" />
+  <meta name="twitter:description" content="Open-source Go microkernel unifying Claude Code, Codex, Pi, Gemini CLI, Antigravity CLI & DeepSeek Harness with OneMemory MCP, Yamux NodeMesh, and zero-loss upgrades." />
+  <meta name="twitter:image" content="og-card.svg" />
+
+  <link rel="icon" type="image/svg+xml" href="favicon.svg" />
+
+  <!-- Crisp Typography with Graceful System Fallback -->
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600;700&family=Space+Grotesk:wght@600;700;800&display=swap" rel="stylesheet" />
+
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <!-- Ambient Cyber-Editorial Backdrop -->
+  <div class="ambient-backdrop" aria-hidden="true">
+    <div class="dot-grid"></div>
+    <div class="aurora aurora-1"></div>
+    <div class="aurora aurora-2"></div>
+    <div class="aurora aurora-3"></div>
+  </div>
+
+  <!-- Sticky Glassmorphic Navbar -->
+  <header class="navbar">
+    <div class="container nav-inner">
+      <a href="#top" class="brand" aria-label="Axon Home">
+        <img src="favicon.svg" alt="" class="brand-icon" width="32" height="32" />
+        <span>Axon</span>
+        <span class="brand-version">v0.1.0</span>
+      </a>
+
+      <nav class="nav-links" aria-label="Primary">
+        <a href="#demo" data-i18n="nav.demo">Live Demo</a>
+        <a href="#architecture" data-i18n="nav.arch">Architecture</a>
+        <a href="#engines" data-i18n="nav.engines">Engines</a>
+        <a href="#features" data-i18n="nav.features">Features</a>
+        <a href="#quickstart" data-i18n="nav.quickstart">Quickstart</a>
+      </nav>
+
+      <div class="nav-actions">
+        <button type="button" id="lang-toggle" class="lang-toggle" aria-label="Switch language">
+          <span class="lang-pill active" data-lang-option="en">EN</span>
+          <span class="lang-pill" data-lang-option="zh">中文</span>
+        </button>
+
+        <a href="https://github.com/TyrantLucifer/axon" target="_blank" rel="noopener noreferrer" class="nav-github">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+            <path d="M12 0.3C5.37 0.3 0 5.67 0 12.3c0 5.3 3.44 9.8 8.2 11.39.6.11.82-.26.82-.58v-2.17c-3.34.73-4.04-1.42-4.04-1.42-.55-1.39-1.33-1.76-1.33-1.76-1.09-.74.08-.73.08-.73 1.2.09 1.84 1.24 1.84 1.24 1.07 1.83 2.81 1.3 3.49 1 .11-.78.42-1.3.76-1.6-2.66-.3-5.47-1.33-5.47-5.93 0-1.31.47-2.38 1.24-3.22-.13-.3-.54-1.52.12-3.18 0 0 1.01-.32 3.3 1.23a11.5 11.5 0 0 1 6 0c2.29-1.55 3.3-1.23 3.3-1.23.66 1.66.25 2.88.12 3.18.77.84 1.24 1.91 1.24 3.22 0 4.61-2.81 5.62-5.49 5.92.43.37.82 1.1.82 2.22v3.29c0 .32.22.7.83.58C20.57 22.1 24 17.6 24 12.3 24 5.67 18.63 0.3 12 0.3z"/>
+          </svg>
+          <span data-i18n="nav.github">GitHub</span>
+        </a>
+
+        <button type="button" id="menu-btn" class="menu-btn" aria-label="Toggle menu" aria-expanded="false">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
+            <line x1="4" y1="7" x2="20" y2="7"></line>
+            <line x1="4" y1="12" x2="20" y2="12"></line>
+            <line x1="4" y1="17" x2="20" y2="17"></line>
+          </svg>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <!-- Mobile Navigation Drawer -->
+  <div id="mobile-drawer" class="mobile-drawer" aria-hidden="true">
+    <a href="#demo" data-i18n="nav.demo">Live Demo</a>
+    <a href="#architecture" data-i18n="nav.arch">Architecture</a>
+    <a href="#engines" data-i18n="nav.engines">Engines</a>
+    <a href="#features" data-i18n="nav.features">Features</a>
+    <a href="#quickstart" data-i18n="nav.quickstart">Quickstart</a>
+    <a href="https://github.com/TyrantLucifer/axon" target="_blank" rel="noopener noreferrer" data-i18n="nav.githubRepo">GitHub Repository</a>
+  </div>
+
+  <main id="top">
+    <!-- ================================================================
+         HERO SECTION + INTERACTIVE MISSION CONTROL DEMO
+         ================================================================ -->
+    <section class="hero">
+      <div class="container">
+        <div class="hero-top">
+          <div class="status-pill">
+            <span class="status-dot" aria-hidden="true"></span>
+            <span data-i18n="hero.status">v0.1.0 · Open Source · Apache-2.0</span>
+          </div>
+
+          <h1 class="hero-title">
+            <span class="gradient-text" data-i18n="hero.headline">Axon — Your 24/7 Personal Super Agent Control Plane</span>
+          </h1>
+
+          <p class="hero-subtitle" data-i18n-html="hero.subtitle">
+            Unify <strong>Claude Code</strong>, <strong>Codex</strong>, <strong>Pi</strong>, <strong>Gemini CLI</strong>, <strong>Antigravity CLI</strong>, and <strong>DeepSeek Harness</strong> into one event-driven Go microkernel — orchestrate seamlessly from <strong>Web Console</strong>, <strong>Terminal TUI</strong> (<code>axon attach</code>), and <strong>Feishu / Lark</strong>.
+          </p>
+
+          <!-- Interactive 1-Click Copy Install Bar -->
+          <div id="install-bar" class="install-box">
+            <div class="install-tabs" role="tablist" aria-label="Install methods">
+              <button type="button" class="install-tab active" role="tab" aria-selected="true" data-install-tab="curl" data-i18n="install.tab.curl">Quick Install</button>
+              <button type="button" class="install-tab" role="tab" aria-selected="false" data-install-tab="npm" data-i18n="install.tab.npm">npm</button>
+              <button type="button" class="install-tab" role="tab" aria-selected="false" data-install-tab="docker" data-i18n="install.tab.docker">Docker</button>
+              <button type="button" class="install-tab" role="tab" aria-selected="false" data-install-tab="source" data-i18n="install.tab.source">From Source</button>
+            </div>
+            <div class="install-cmd-row">
+              <div class="install-cmd-wrap">
+                <span class="install-prompt" aria-hidden="true">$</span>
+                <code id="install-command" class="install-cmd">curl -fsSL https://raw.githubusercontent.com/TyrantLucifer/axon/main/scripts/install.sh | bash</code>
+              </div>
+              <button type="button" id="install-copy-btn" class="copy-btn">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <rect x="9" y="9" width="13" height="13" rx="2"></rect>
+                  <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path>
+                </svg>
+                <span data-i18n="common.copy">Copy</span>
+              </button>
+            </div>
+          </div>
+
+          <!-- Primary CTAs -->
+          <div class="hero-ctas">
+            <a href="#quickstart" class="btn btn-primary" data-i18n="hero.cta.start">Get Started</a>
+            <a href="https://github.com/TyrantLucifer/axon" target="_blank" rel="noopener noreferrer" class="btn btn-secondary">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                <path d="M12 0.3C5.37 0.3 0 5.67 0 12.3c0 5.3 3.44 9.8 8.2 11.39.6.11.82-.26.82-.58v-2.17c-3.34.73-4.04-1.42-4.04-1.42-.55-1.39-1.33-1.76-1.33-1.76-1.09-.74.08-.73.08-.73 1.2.09 1.84 1.24 1.84 1.24 1.07 1.83 2.81 1.3 3.49 1 .11-.78.42-1.3.76-1.6-2.66-.3-5.47-1.33-5.47-5.93 0-1.31.47-2.38 1.24-3.22-.13-.3-.54-1.52.12-3.18 0 0 1.01-.32 3.3 1.23a11.5 11.5 0 0 1 6 0c2.29-1.55 3.3-1.23 3.3-1.23.66 1.66.25 2.88.12 3.18.77.84 1.24 1.91 1.24 3.22 0 4.61-2.81 5.62-5.49 5.92.43.37.82 1.1.82 2.22v3.29c0 .32.22.7.83.58C20.57 22.1 24 17.6 24 12.3 24 5.67 18.63 0.3 12 0.3z"/>
+              </svg>
+              <span data-i18n="hero.cta.github">GitHub Repo</span>
+            </a>
+            <a href="#architecture" class="btn btn-ghost" data-i18n="hero.cta.arch">Architecture</a>
+          </div>
+        </div>
+
+        <!-- Interactive Live Mission Control Demo Widget -->
+        <div id="demo" class="demo-wrapper reveal">
+          <div class="demo-controls">
+            <div class="scenario-pills" role="tablist" aria-label="Interactive demo scenarios">
+              <button type="button" class="scenario-pill active" role="tab" aria-selected="true" data-scenario="switch">
+                <span class="pill-dot"></span>
+                <span data-i18n="demo.tab.switch">Multi-Engine /switch</span>
+              </button>
+              <button type="button" class="scenario-pill" role="tab" aria-selected="false" data-scenario="delegate">
+                <span class="pill-dot"></span>
+                <span data-i18n="demo.tab.delegate">Parallel Delegation</span>
+              </button>
+              <button type="button" class="scenario-pill" role="tab" aria-selected="false" data-scenario="feishu">
+                <span class="pill-dot"></span>
+                <span data-i18n="demo.tab.feishu">Feishu → Terminal Attach</span>
+              </button>
+              <button type="button" class="scenario-pill" role="tab" aria-selected="false" data-scenario="memory">
+                <span class="pill-dot"></span>
+                <span data-i18n="demo.tab.memory">OneMemory MCP</span>
+              </button>
+            </div>
+
+            <button type="button" id="demo-replay-btn" class="replay-btn">
+              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <polyline points="1 4 1 10 7 10"></polyline>
+                <path d="M3.51 15a9 9 0 1 0 2.13-9.36L1 10"></path>
+              </svg>
+              <span data-i18n="demo.replay">Replay</span>
+            </button>
+          </div>
+
+          <div class="mc-window">
+            <div class="mc-topbar">
+              <div class="mc-lights" aria-hidden="true">
+                <span class="mc-light red"></span>
+                <span class="mc-light yellow"></span>
+                <span class="mc-light green"></span>
+              </div>
+              <div class="mc-title">
+                <span>axond</span>
+                <span>·</span>
+                <span data-i18n="demo.windowTitle">Mission Control · :7788</span>
+              </div>
+              <div class="mc-telemetry">
+                <span id="demo-active-surface" class="mc-badge">Web Console</span>
+                <span id="demo-active-engine" class="mc-badge engine-claude">Claude Code</span>
+                <span id="demo-token-pill" class="mc-badge">0 tok</span>
+              </div>
+            </div>
+
+            <div class="mc-body">
+              <aside class="mc-sidebar" aria-label="Active sessions">
+                <div class="mc-sidebar-label" data-i18n="demo.sidebar.title">Canonical Sessions</div>
+                <div id="demo-sessions">
+                  <button type="button" class="mc-session-item active" data-scenario="switch">
+                    <div class="mc-session-top">
+                      <span class="mc-session-name" data-i18n="demo.sess.switch">fix-mutex-race</span>
+                      <span class="mc-zone-tag corp">corp</span>
+                    </div>
+                    <div class="mc-session-meta">Claude → Codex · #s_41a</div>
+                  </button>
+                  <button type="button" class="mc-session-item" data-scenario="delegate">
+                    <div class="mc-session-top">
+                      <span class="mc-session-name" data-i18n="demo.sess.delegate">pr-482-audit</span>
+                      <span class="mc-zone-tag corp">corp</span>
+                    </div>
+                    <div class="mc-session-meta">Super Fan-Out · #s_92c</div>
+                  </button>
+                  <button type="button" class="mc-session-item" data-scenario="feishu">
+                    <div class="mc-session-top">
+                      <span class="mc-session-name" data-i18n="demo.sess.feishu">canary-rollout</span>
+                      <span class="mc-zone-tag general">general</span>
+                    </div>
+                    <div class="mc-session-meta">Feishu ↔ TUI · #s_8f2</div>
+                  </button>
+                  <button type="button" class="mc-session-item" data-scenario="memory">
+                    <div class="mc-session-top">
+                      <span class="mc-session-name" data-i18n="demo.sess.memory">wal-compaction</span>
+                      <span class="mc-zone-tag corp">corp</span>
+                    </div>
+                    <div class="mc-session-meta">Pi + MCP Vault · #s_7b4</div>
+                  </button>
+                </div>
+              </aside>
+
+              <div id="demo-stream" class="mc-stream-pane" aria-live="polite"></div>
+            </div>
+
+            <div class="mc-footer">
+              <div class="mc-footer-group">
+                <span class="mc-footer-ok">● <span data-i18n="demo.footer.live">Microkernel Live</span></span>
+                <span>events.jsonl (append-only)</span>
+                <span>SQLite WAL</span>
+              </div>
+              <div class="mc-footer-group">
+                <span data-i18n="demo.footer.antiban">Official CLI Binaries · Zero OAuth Scraping</span>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Telemetry Summary Strip -->
+    <section class="metrics-strip">
+      <div class="container">
+        <div class="metrics-grid reveal">
+          <div class="metric-card">
+            <div class="metric-value gradient-text">1 Binary</div>
+            <div class="metric-label" data-i18n="metric.binary">Go Daemon + Embedded React UI</div>
+          </div>
+          <div class="metric-card">
+            <div class="metric-value gradient-text">6 Engines</div>
+            <div class="metric-label" data-i18n="metric.engines">Claude · Codex · Pi · Gemini · Agy · DeepSeek</div>
+          </div>
+          <div class="metric-card">
+            <div class="metric-value gradient-text">3 Surfaces</div>
+            <div class="metric-label" data-i18n="metric.surfaces">Web Console · Terminal TUI · Feishu</div>
+          </div>
+          <div class="metric-card">
+            <div class="metric-value gradient-text">A1–A6</div>
+            <div class="metric-label" data-i18n="metric.invariants">CI-Verified Architecture Invariants</div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ================================================================
+         INTERACTIVE ARCHITECTURE BLUEPRINT
+         ================================================================ -->
+    <section id="architecture" class="section">
+      <div class="container">
+        <div class="section-header reveal">
+          <span class="eyebrow" data-i18n="arch.eyebrow">Architecture Blueprint</span>
+          <h2 class="section-title" data-i18n="arch.title">Three-Way Decoupled Microkernel</h2>
+          <p class="section-subtitle" data-i18n="arch.subtitle">
+            Surfaces, canonical session state, and execution workers are cleanly isolated behind narrow Go contracts. Click any layer or invariant below to inspect connections and guarantees.
+          </p>
+        </div>
+
+        <div id="arch-canvas" class="arch-stage reveal">
+          <!-- Animated SVG Connection Overlay (Desktop) -->
+          <svg id="arch-svg" class="arch-svg-layer" viewBox="0 0 1000 500" preserveAspectRatio="none" aria-hidden="true">
+            <path class="arch-edge" data-edge="surfaces-kernel" d="M 300 148 L 368 148" />
+            <path class="arch-edge" data-edge="kernel-workers" d="M 632 148 L 700 148" />
+            <path class="arch-edge" data-edge="kernel-onememory" d="M 455 278 C 455 326, 310 314, 310 352" />
+            <path class="arch-edge" data-edge="kernel-nodemesh" d="M 545 278 C 545 326, 690 314, 690 352" />
+            <path class="arch-edge" data-edge="workers-onememory" d="M 790 278 C 790 338, 520 330, 390 368" />
+            <path class="arch-edge" data-edge="workers-nodemesh" d="M 855 278 L 855 352" />
+          </svg>
+
+          <!-- Top 3-Column Core Architecture -->
+          <div class="arch-grid">
+            <!-- Left: Surfaces -->
+            <button type="button" class="arch-node node-surfaces" data-arch-node="surfaces">
+              <div class="arch-node-head">
+                <span class="arch-node-title" data-i18n="arch.node.surfaces">Surfaces</span>
+                <span class="arch-tag">A2 Decoupled</span>
+              </div>
+              <div class="arch-chips">
+                <div class="arch-item">
+                  <span data-i18n="arch.surfaces.web">Web Console SPA</span>
+                  <small>HTTP/WS/SSE</small>
+                </div>
+                <div class="arch-item">
+                  <span data-i18n="arch.surfaces.tui">Terminal CLI / TUI</span>
+                  <small>axon attach</small>
+                </div>
+                <div class="arch-item">
+                  <span data-i18n="arch.surfaces.feishu">Feishu / Lark Bot</span>
+                  <small>Official API</small>
+                </div>
+              </div>
+            </button>
+
+            <!-- Center: Axon Microkernel -->
+            <button type="button" class="arch-node node-kernel selected" data-arch-node="kernel">
+              <div class="arch-node-head">
+                <span class="arch-node-title" data-i18n="arch.node.kernel">Axon Microkernel (axond)</span>
+                <span class="arch-tag indigo">A1 · A3 · A6</span>
+              </div>
+              <div class="arch-chips">
+                <div class="arch-item">
+                  <span>CanonicalSession</span>
+                  <small>JSONL + SQLite WAL</small>
+                </div>
+                <div class="arch-item">
+                  <span data-i18n="arch.kernel.router">Compliance Router</span>
+                  <small>warn / strict</small>
+                </div>
+                <div class="arch-item">
+                  <span data-i18n="arch.kernel.orch">Super Orchestrator</span>
+                  <small>Fan-Out / Handoff</small>
+                </div>
+                <div class="arch-item">
+                  <span data-i18n="arch.kernel.upgrader">Zero-Loss Upgrader</span>
+                  <small>Drain → Canary</small>
+                </div>
+              </div>
+            </button>
+
+            <!-- Right: Workers -->
+            <button type="button" class="arch-node node-workers" data-arch-node="workers">
+              <div class="arch-node-head">
+                <span class="arch-node-title" data-i18n="arch.node.workers">Workers</span>
+                <span class="arch-tag emerald">A4 Isolated</span>
+              </div>
+              <div class="arch-chips arch-chips-grid">
+                <div class="arch-item">
+                  <span>Claude Code</span>
+                  <small>stream-json</small>
+                </div>
+                <div class="arch-item">
+                  <span>Codex</span>
+                  <small>app-server</small>
+                </div>
+                <div class="arch-item">
+                  <span>Pi</span>
+                  <small>RPC</small>
+                </div>
+                <div class="arch-item">
+                  <span>Gemini CLI</span>
+                  <small>ACP</small>
+                </div>
+                <div class="arch-item">
+                  <span>Antigravity</span>
+                  <small>ACP / quota</small>
+                </div>
+                <div class="arch-item">
+                  <span>DeepSeek</span>
+                  <small>dsh JSON</small>
+                </div>
+              </div>
+            </button>
+          </div>
+
+          <!-- Bottom Infrastructure Layer -->
+          <div class="arch-bottom-grid">
+            <button type="button" class="arch-node node-onememory" data-arch-node="onememory">
+              <div class="arch-node-head">
+                <span class="arch-node-title" data-i18n="arch.node.onememory">OneMemory MCP Vault</span>
+                <span class="arch-tag emerald">/mcp · corp | general</span>
+              </div>
+              <div class="arch-chip-row">
+                <span class="bento-pill">memory_search</span>
+                <span class="bento-pill">memory_upsert</span>
+                <span class="bento-pill">session_recall</span>
+                <span class="bento-pill">Zone Isolation</span>
+              </div>
+            </button>
+
+            <button type="button" class="arch-node node-nodemesh" data-arch-node="nodemesh">
+              <div class="arch-node-head">
+                <span class="arch-node-title" data-i18n="arch.node.nodemesh">NodeMesh (Yamux Multi-Node)</span>
+                <span class="arch-tag">A5 Isolated</span>
+              </div>
+              <div class="arch-chip-row">
+                <span class="bento-pill">Yamux / WebSocket</span>
+                <span class="bento-pill">Remote PTY Relay</span>
+                <span class="bento-pill">axon node join</span>
+                <span class="bento-pill">Multi-Host Workers</span>
+              </div>
+            </button>
+          </div>
+
+          <!-- Interactive Inspector Panel -->
+          <div id="arch-inspector" class="arch-inspector" aria-live="polite">
+            <div class="inspector-top">
+              <h3 id="inspector-title" class="inspector-title"></h3>
+              <span id="inspector-badge" class="arch-tag"></span>
+            </div>
+            <p id="inspector-desc" class="inspector-desc"></p>
+            <ul id="inspector-bullets" class="inspector-bullets"></ul>
+          </div>
+
+          <!-- Invariants A1-A6 Interactive Pills -->
+          <div class="invariants-bar" role="group" aria-label="Architecture Invariants">
+            <span class="invariants-label" data-i18n="arch.invariants.label">Invariants:</span>
+            <button type="button" class="inv-pill" data-invariant="A1">A1 Pure Core</button>
+            <button type="button" class="inv-pill" data-invariant="A2">A2 Surface Decoupling</button>
+            <button type="button" class="inv-pill" data-invariant="A3">A3 Vendor-Neutral</button>
+            <button type="button" class="inv-pill" data-invariant="A4">A4 Worker Isolation</button>
+            <button type="button" class="inv-pill" data-invariant="A5">A5 NodeMesh Isolation</button>
+            <button type="button" class="inv-pill" data-invariant="A6">A6 Thin Entrypoint</button>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ================================================================
+         6 UNIVERSAL ENGINES MATRIX
+         ================================================================ -->
+    <section id="engines" class="section">
+      <div class="container">
+        <div class="section-header reveal">
+          <span class="eyebrow" data-i18n="engines.eyebrow">Universal Workers</span>
+          <h2 class="section-title" data-i18n="engines.title">6 Leading Coding Engines, One Canonical Protocol</h2>
+          <p class="section-subtitle" data-i18n="engines.subtitle">
+            Mix and match engines per task, switch mid-conversation without losing context, and invoke unmodified official CLIs with full contract parity.
+          </p>
+        </div>
+
+        <div class="engines-grid reveal">
+          <!-- Claude Code -->
+          <article class="engine-card" data-engine="claude">
+            <div class="engine-head">
+              <h3 class="engine-name">Claude Code</h3>
+              <span class="engine-proto">stream-json</span>
+            </div>
+            <p class="engine-desc" data-i18n="engine.claude.desc">Deep codebase reasoning and multi-file refactoring via Anthropic's official streaming JSON interface.</p>
+            <ul class="engine-caps">
+              <li><span class="cap-check">✓</span><span data-i18n="cap.resume">Native Session Resume</span></li>
+              <li><span class="cap-check">✓</span><span data-i18n="cap.mcp">OneMemory MCP Injection</span></li>
+              <li><span class="cap-check">✓</span><span data-i18n="cap.handoff">Structured Context Handoff</span></li>
+              <li><span class="cap-check">✓</span><span data-i18n="cap.bg">Background &amp; Subagent Tasks</span></li>
+            </ul>
+            <div class="engine-cli"><span>$</span> claude --output-format stream-json</div>
+          </article>
+
+          <!-- Codex -->
+          <article class="engine-card" data-engine="codex">
+            <div class="engine-head">
+              <h3 class="engine-name">Codex</h3>
+              <span class="engine-proto">app-server / JSONL</span>
+            </div>
+            <p class="engine-desc" data-i18n="engine.codex.desc">Surgical patch synthesis, sandboxed verification, and fast code reviews over OpenAI's app-server &amp; ACP protocol.</p>
+            <ul class="engine-caps">
+              <li><span class="cap-check">✓</span><span data-i18n="cap.resume">Native Session Resume</span></li>
+              <li><span class="cap-check">✓</span><span data-i18n="cap.mcp">OneMemory MCP Injection</span></li>
+              <li><span class="cap-check">✓</span><span data-i18n="cap.handoff">Structured Context Handoff</span></li>
+              <li><span class="cap-check">✓</span><span data-i18n="cap.bg">Background &amp; Subagent Tasks</span></li>
+            </ul>
+            <div class="engine-cli"><span>$</span> codex app-server / codex-acp</div>
+          </article>
+
+          <!-- Pi -->
+          <article class="engine-card" data-engine="pi">
+            <div class="engine-head">
+              <h3 class="engine-name">Pi</h3>
+              <span class="engine-proto">Persistent RPC</span>
+            </div>
+            <p class="engine-desc" data-i18n="engine.pi.desc">Lightweight, extensible coding harness bridged cleanly over structured bidirectional RPC streams.</p>
+            <ul class="engine-caps">
+              <li><span class="cap-check">✓</span><span data-i18n="cap.resume">Native Session Resume</span></li>
+              <li><span class="cap-check">✓</span><span data-i18n="cap.mcp">OneMemory MCP Injection</span></li>
+              <li><span class="cap-check">✓</span><span data-i18n="cap.handoff">Structured Context Handoff</span></li>
+              <li><span class="cap-check">✓</span><span data-i18n="cap.bg">Background &amp; Subagent Tasks</span></li>
+            </ul>
+            <div class="engine-cli"><span>$</span> pi --mode rpc</div>
+          </article>
+
+          <!-- Gemini CLI -->
+          <article class="engine-card" data-engine="gemini">
+            <div class="engine-head">
+              <h3 class="engine-name">Gemini CLI</h3>
+              <span class="engine-proto">stream-json / ACP</span>
+            </div>
+            <p class="engine-desc" data-i18n="engine.gemini.desc">Massive-context repository exploration and multimodal analysis driven via official Gemini CLI streaming &amp; ACP.</p>
+            <ul class="engine-caps">
+              <li><span class="cap-check">✓</span><span data-i18n="cap.resume">Native Session Resume</span></li>
+              <li><span class="cap-check">✓</span><span data-i18n="cap.mcp">OneMemory MCP Injection</span></li>
+              <li><span class="cap-check">✓</span><span data-i18n="cap.handoff">Structured Context Handoff</span></li>
+              <li><span class="cap-check">✓</span><span data-i18n="cap.bg">Background &amp; Subagent Tasks</span></li>
+            </ul>
+            <div class="engine-cli"><span>$</span> gemini --output-format stream-json</div>
+          </article>
+
+          <!-- Antigravity CLI -->
+          <article class="engine-card" data-engine="agy">
+            <div class="engine-head">
+              <h3 class="engine-name">Antigravity CLI</h3>
+              <span class="engine-proto">ACP / stream-json</span>
+            </div>
+            <p class="engine-desc" data-i18n="engine.agy.desc">Persistent ACP &amp; stream-json orchestration with native quota telemetry and live subagent transcript tailing via official agy CLI.</p>
+            <ul class="engine-caps">
+              <li><span class="cap-check">✓</span><span data-i18n="cap.resume">Native Session Resume</span></li>
+              <li><span class="cap-check">✓</span><span data-i18n="cap.mcp">OneMemory MCP Injection</span></li>
+              <li><span class="cap-check">✓</span><span data-i18n="cap.handoff">Structured Context Handoff</span></li>
+              <li><span class="cap-check">✓</span><span data-i18n="cap.quota">Native Quota Telemetry</span></li>
+            </ul>
+            <div class="engine-cli"><span>$</span> agy acp / agy --output-format stream-json</div>
+          </article>
+
+          <!-- DeepSeek Harness -->
+          <article class="engine-card" data-engine="deepseek">
+            <div class="engine-head">
+              <h3 class="engine-name">DeepSeek Harness</h3>
+              <span class="engine-proto">Headless JSON</span>
+            </div>
+            <p class="engine-desc" data-i18n="engine.deepseek.desc">API-backed headless JSON execution with native subagent bridge and 24/7 background automation via official dsh (@deepseek-ai/dsh).</p>
+            <ul class="engine-caps">
+              <li><span class="cap-check">✓</span><span data-i18n="cap.resume">Native Session Resume</span></li>
+              <li><span class="cap-check">✓</span><span data-i18n="cap.mcp">OneMemory MCP Injection</span></li>
+              <li><span class="cap-check">✓</span><span data-i18n="cap.handoff">Structured Context Handoff</span></li>
+              <li><span class="cap-check">✓</span><span data-i18n="cap.subagent">Subagent Bridge &amp; Background</span></li>
+            </ul>
+            <div class="engine-cli"><span>$</span> dsh --profile headless --json -</div>
+          </article>
+        </div>
+
+        <!-- Anti-Ban Compliance Guarantee -->
+        <div class="antiban-banner reveal">
+          <div class="antiban-icon" aria-hidden="true">
+            <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"></path>
+              <polyline points="9 12 11 14 15 10"></polyline>
+            </svg>
+          </div>
+          <div class="antiban-content">
+            <h3 data-i18n="antiban.title">Anti-Ban Guarantee — Zero OAuth Token Scraping</h3>
+            <p data-i18n="antiban.desc">
+              Axon always launches unmodified official CLI binaries via their documented streaming, RPC, or ACP interfaces. It never extracts, copies, proxies, or reuses subscription OAuth tokens, and never runs unattended 24/7 cron loops against consumer subscriptions.
+            </p>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ================================================================
+         6-CARD BENTO FEATURE SHOWCASE
+         ================================================================ -->
+    <section id="features" class="section">
+      <div class="container">
+        <div class="section-header reveal">
+          <span class="eyebrow" data-i18n="features.eyebrow">Capabilities</span>
+          <h2 class="section-title" data-i18n="features.title">Built for Always-On Engineering Workflows</h2>
+          <p class="section-subtitle" data-i18n="features.subtitle">
+            Every subsystem is engineered for reliability, zero session loss, and pragmatic control across local laptops, cloud devboxes, and mobile chat.
+          </p>
+        </div>
+
+        <div class="bento-grid reveal">
+          <!-- Feature 1 -->
+          <article class="bento-card">
+            <div class="bento-icon" aria-hidden="true">
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <polyline points="17 1 21 5 17 9"></polyline>
+                <path d="M3 11V9a4 4 0 0 1 4-4h14"></path>
+                <polyline points="7 23 3 19 7 15"></polyline>
+                <path d="M21 13v2a4 4 0 0 1-4 4H3"></path>
+              </svg>
+            </div>
+            <h3 data-i18n="feat.1.title">Seamless Multi-Surface Handoff</h3>
+            <p data-i18n="feat.1.desc">Kick off a task from a Feishu / Lark card on your phone, attach live in your terminal with axon attach, and inspect full diffs in the embedded Web Console — all backed by one append-only JSONL stream.</p>
+            <div class="bento-footer">
+              <span class="bento-pill">Web SPA</span>
+              <span class="bento-pill">axon attach</span>
+              <span class="bento-pill">Feishu Cards</span>
+            </div>
+          </article>
+
+          <!-- Feature 2 -->
+          <article class="bento-card">
+            <div class="bento-icon" aria-hidden="true">
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <ellipse cx="12" cy="5" rx="9" ry="3"></ellipse>
+                <path d="M21 12c0 1.66-4 3-9 3s-9-1.34-9-3"></path>
+                <path d="M3 5v14c0 1.66 4 3 9 3s9-1.34 9-3V5"></path>
+              </svg>
+            </div>
+            <h3 data-i18n="feat.2.title">OneMemory Shared MCP Vault</h3>
+            <p data-i18n="feat.2.desc">Expose persistent knowledge and cross-session recall over /mcp to every connected engine. Strict corp and general zone partitioning ensures internal context never leaks into personal sessions.</p>
+            <div class="bento-footer">
+              <span class="bento-pill">/mcp</span>
+              <span class="bento-pill">corp | general</span>
+              <span class="bento-pill">Cross-Engine Recall</span>
+            </div>
+          </article>
+
+          <!-- Feature 3 -->
+          <article class="bento-card">
+            <div class="bento-icon" aria-hidden="true">
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <circle cx="18" cy="5" r="3"></circle>
+                <circle cx="6" cy="12" r="3"></circle>
+                <circle cx="18" cy="19" r="3"></circle>
+                <line x1="8.59" y1="13.51" x2="15.42" y2="17.49"></line>
+                <line x1="15.41" y1="6.51" x2="8.59" y2="10.49"></line>
+              </svg>
+            </div>
+            <h3 data-i18n="feat.3.title">Super Agent &amp; Parallel Delegation</h3>
+            <p data-i18n="feat.3.desc">Route complex requests through reusable Agent Presets. Fan out specialized subagents (@review on Codex, @arch on Gemini CLI) concurrently and synthesize their findings automatically.</p>
+            <div class="bento-footer">
+              <span class="bento-pill">Agent Presets</span>
+              <span class="bento-pill">Parallel Fan-Out</span>
+              <span class="bento-pill">Auto Fan-In</span>
+            </div>
+          </article>
+
+          <!-- Feature 4 -->
+          <article class="bento-card">
+            <div class="bento-icon" aria-hidden="true">
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <rect x="2" y="2" width="20" height="8" rx="2"></rect>
+                <rect x="2" y="14" width="20" height="8" rx="2"></rect>
+                <line x1="6" y1="6" x2="6.01" y2="6"></line>
+                <line x1="6" y1="18" x2="6.01" y2="18"></line>
+              </svg>
+            </div>
+            <h3 data-i18n="feat.4.title">Multi-Node Yamux Mesh</h3>
+            <p data-i18n="feat.4.desc">Connect cloud devboxes, GPU rigs, and home servers into one unified mesh with axon node join. Multiplexed Yamux/WebSocket tunnels relay remote workers and interactive PTY sessions transparently.</p>
+            <div class="bento-footer">
+              <span class="bento-pill">axon node join</span>
+              <span class="bento-pill">Yamux + WS</span>
+              <span class="bento-pill">PTY Relay</span>
+            </div>
+          </article>
+
+          <!-- Feature 5 -->
+          <article class="bento-card">
+            <div class="bento-icon" aria-hidden="true">
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"></path>
+                <line x1="12" y1="8" x2="12" y2="12"></line>
+                <line x1="12" y1="16" x2="12.01" y2="16"></line>
+              </svg>
+            </div>
+            <h3 data-i18n="feat.5.title">Pragmatic Compliance Routing</h3>
+            <p data-i18n="feat.5.desc">User-sovereign policies default to warn-first so workflows never break silently. Combine natural-language rules, quick repo/domain guards, and opt-in strict blocking whenever hard isolation is required.</p>
+            <div class="bento-footer">
+              <span class="bento-pill">warn-default</span>
+              <span class="bento-pill">strict opt-in</span>
+              <span class="bento-pill">NL Rules</span>
+            </div>
+          </article>
+
+          <!-- Feature 6 -->
+          <article class="bento-card">
+            <div class="bento-icon" aria-hidden="true">
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
+                <polyline points="17 8 12 3 7 8"></polyline>
+                <line x1="12" y1="3" x2="12" y2="15"></line>
+              </svg>
+            </div>
+            <h3 data-i18n="feat.6.title">Zero-Loss Self-Upgrade</h3>
+            <p data-i18n="feat.6.desc">Upgrade the live daemon safely without dropping active turns: graceful session drain, candidate binary canary health check, atomic swap, and instant automatic rollback if anything degrades.</p>
+            <div class="bento-footer">
+              <span class="bento-pill">Session Drain</span>
+              <span class="bento-pill">Canary Probe</span>
+              <span class="bento-pill">Auto-Rollback</span>
+            </div>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <!-- ================================================================
+         3-STEP SMOOTH QUICKSTART
+         ================================================================ -->
+    <section id="quickstart" class="section">
+      <div class="container">
+        <div class="section-header reveal">
+          <span class="eyebrow" data-i18n="qs.eyebrow">Quickstart</span>
+          <h2 class="section-title" data-i18n="qs.title">Up and Running in Under 60 Seconds</h2>
+          <p class="section-subtitle" data-i18n="qs.subtitle">
+            Ship a single self-contained Go binary with an embedded Web UI — zero external database servers required.
+          </p>
+        </div>
+
+        <div class="quickstart-grid reveal">
+          <!-- Step 1 -->
+          <div class="step-card">
+            <span class="step-num">STEP 01</span>
+            <h3 data-i18n="qs.step1.title">Install &amp; Start the Daemon</h3>
+            <p data-i18n="qs.step1.desc">Install axond and axon CLI with one command, or via npm / Docker, and boot the local control plane.</p>
+            <div class="step-code-box">
+              <code>curl -fsSL https://raw.githubusercontent.com/TyrantLucifer/axon/main/scripts/install.sh | bash &amp;&amp; axond &amp;</code>
+              <button type="button" class="mini-copy" data-copy-cmd="curl -fsSL https://raw.githubusercontent.com/TyrantLucifer/axon/main/scripts/install.sh | bash && axond &" data-i18n="common.copy">Copy</button>
+            </div>
+          </div>
+
+          <!-- Step 2 -->
+          <div class="step-card">
+            <span class="step-num">STEP 02</span>
+            <h3 data-i18n="qs.step2.title">Auto-Discover Official CLIs</h3>
+            <p data-i18n="qs.step2.desc">Axon detects Claude Code, Codex, Pi, Gemini CLI, Antigravity CLI, and DeepSeek Harness already authenticated on your machine — zero credential copying.</p>
+            <div class="step-code-box">
+              <code>axon engines list</code>
+              <button type="button" class="mini-copy" data-copy-cmd="axon engines list" data-i18n="common.copy">Copy</button>
+            </div>
+          </div>
+
+          <!-- Step 3 -->
+          <div class="step-card">
+            <span class="step-num">STEP 03</span>
+            <h3 data-i18n="qs.step3.title">Orchestrate Anywhere</h3>
+            <p data-i18n="qs.step3.desc">Attach interactively in your terminal, open Mission Control at localhost:7788, or bind your Feishu / Lark bot.</p>
+            <div class="step-code-box">
+              <code>axon attach &amp;&amp; open http://localhost:7788</code>
+              <button type="button" class="mini-copy" data-copy-cmd="axon attach && open http://localhost:7788" data-i18n="common.copy">Copy</button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Final CTA Banner -->
+    <section class="section" style="padding-top: 24px;">
+      <div class="container">
+        <div class="cta-card reveal">
+          <h2 data-i18n="cta.title">Own Your Multi-Engine AI Control Plane</h2>
+          <p data-i18n="cta.desc">Open-source, Apache-2.0 licensed, and engineered as a clean single-binary Go microkernel for builders who live in the terminal and ship 24/7.</p>
+          <div class="cta-actions">
+            <a href="https://github.com/TyrantLucifer/axon" target="_blank" rel="noopener noreferrer" class="btn btn-primary" data-i18n="cta.star">Star on GitHub</a>
+            <a href="https://github.com/TyrantLucifer/axon/releases" target="_blank" rel="noopener noreferrer" class="btn btn-secondary" data-i18n="cta.releases">View Releases</a>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <!-- Footer -->
+  <footer class="footer">
+    <div class="container footer-inner">
+      <div class="footer-left">
+        <a href="#top" class="brand">
+          <img src="favicon.svg" alt="" class="brand-icon" width="26" height="26" />
+          <span>Axon</span>
+        </a>
+        <div class="footer-tagline" data-i18n="footer.tagline">
+          24/7 Personal Super Agent Control Plane · Apache-2.0 License
+        </div>
+      </div>
+
+      <div class="footer-links">
+        <a href="https://github.com/TyrantLucifer/axon" target="_blank" rel="noopener noreferrer">GitHub</a>
+        <a href="https://github.com/TyrantLucifer/axon/releases" target="_blank" rel="noopener noreferrer" data-i18n="footer.releases">Releases</a>
+        <a href="https://github.com/TyrantLucifer/axon/issues" target="_blank" rel="noopener noreferrer" data-i18n="footer.issues">Issues</a>
+        <a href="https://github.com/TyrantLucifer/axon/blob/main/LICENSE" target="_blank" rel="noopener noreferrer" data-i18n="footer.license">Apache-2.0 License</a>
+      </div>
+    </div>
+  </footer>
+
+  <!-- Toast Notification -->
+  <div id="toast" class="toast" role="status" aria-live="polite"></div>
+
+  <script src="app.js" defer></script>
+</body>
+</html>

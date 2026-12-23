@@ -1,0 +1,214 @@
+package importer
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/klauspost/compress/zstd"
+
+	"github.com/TyrantLucifer/axon/internal/core"
+	"github.com/TyrantLucifer/axon/internal/worker"
+)
+
+func TestDiscoverAndParseCodexBoilerplateAndGeminiSession(t *testing.T) {
+	tmp := t.TempDir()
+
+	// 1. Write a zstd-compressed Codex rollout file containing injected boilerplate + real Q&A.
+	codexDir := filepath.Join(tmp, "codex", "2026", "12", "07")
+	_ = os.MkdirAll(codexDir, 0o755)
+	codexFile := filepath.Join(codexDir, "rollout-2026-12-07T10-20-30-01a24fd4-1111-2222-3333-444455556666.jsonl.zst")
+	codexRaw := strings.Join([]string{
+		`{"type":"session_meta","payload":{"cwd":"/home/dev/app"}}`,
+		`{"type":"response_item","payload":{"role":"user","content":[{"type":"input_text","text":"# AGENTS.md instructions for /home/dev/app"}]}}`,
+		`{"type":"response_item","payload":{"role":"user","content":[{"type":"input_text","text":"<recommended_plugins> Here is a list of plugins..."}]}}`,
+		`{"type":"response_item","payload":{"role":"user","content":[{"type":"input_text","text":"Fix redis connection leak"}]}}`,
+		`{"type":"response_item","payload":{"role":"assistant","content":[{"type":"output_text","text":"Found missing Close() in pool.go"}]}}`,
+	}, "\n") + "\n"
+	writeZst(t, codexFile, codexRaw)
+
+	// 2. Write a real Gemini CLI session JSON under ~/.gemini/tmp/<project>/chats/.
+	geminiDir := filepath.Join(tmp, "gemini", "proj-hash-abc", "chats")
+	_ = os.MkdirAll(geminiDir, 0o755)
+	geminiFile := filepath.Join(geminiDir, "session-2026-12-07T11-00-gem123.json")
+	geminiRaw := `{
+  "sessionId": "gem123",
+  "projectHash": "proj-hash-abc",
+  "startTime": "2026-12-07T11:00:00Z",
+  "lastUpdated": "2026-12-07T11:05:00Z",
+  "messages": [
+    {"id": "m1", "timestamp": "2026-12-07T11:00:01Z", "type": "user", "content": "请排查网关 504 超时"},
+    {"id": "m2", "timestamp": "2026-12-07T11:05:00Z", "type": "gemini", "content": "根因是上游连接池耗尽"}
+  ]
+}`
+	if err := os.WriteFile(geminiFile, []byte(geminiRaw), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	reg := NewRegistry(SourceRoots{
+		CodexDir:  filepath.Join(tmp, "codex"),
+		GeminiDir: filepath.Join(tmp, "gemini"),
+	})
+	metas, err := reg.DiscoverAll(context.Background(), 10)
+	if err != nil || len(metas) != 2 {
+		t.Fatalf("expected 2 discovered sessions, got %d, err=%v", len(metas), err)
+	}
+
+	// Verify Codex skipped AGENTS.md and <recommended_plugins>.
+	cEvents, cTitle, cSummary, cWorkdir, err := ParseFile("codex", codexFile, 50)
+	if err != nil {
+		t.Fatalf("ParseFile codex failed: %v", err)
+	}
+	if len(cEvents) != 2 || cWorkdir != "/home/dev/app" || cTitle != "Fix redis connection leak" || !strings.Contains(cSummary, "pool.go") {
+		t.Fatalf("unexpected codex parse: events=%d title=%q workdir=%q summary=%q", len(cEvents), cTitle, cWorkdir, cSummary)
+	}
+
+	// Verify Gemini session JSON extracted title, messages, and timestamps.
+	gEvents, gTitle, gSummary, _, firstTS, lastTS, err := ParseFileWithTimes("gemini", geminiFile, 50)
+	if err != nil {
+		t.Fatalf("ParseFileWithTimes gemini failed: %v", err)
+	}
+	if gTitle != "请排查网关 504 超时" || len(gEvents) != 2 {
+		t.Fatalf("unexpected gemini parse: title=%q events=%d (%+v)", gTitle, len(gEvents), gEvents)
+	}
+	if gEvents[0].Type != core.EventUserMessage || gEvents[1].Type != core.EventWorkerDelta {
+		t.Fatalf("unexpected gemini event sequence: %+v", gEvents)
+	}
+	if !strings.Contains(gSummary, "连接池耗尽") {
+		t.Fatalf("gemini summary missed answer: %s", gSummary)
+	}
+	if firstTS.Format(time.RFC3339) != "2026-12-07T11:00:00Z" || lastTS.Format(time.RFC3339) != "2026-12-07T11:05:00Z" {
+		t.Fatalf("unexpected gemini time range: [%v, %v]", firstTS, lastTS)
+	}
+}
+
+func writeZst(t *testing.T, path, content string) {
+	t.Helper()
+	f, err := os.Create(path)
+	if err != nil {
+		t.Fatalf("create zst: %v", err)
+	}
+	enc, _ := zstd.NewWriter(f)
+	_, _ = enc.Write([]byte(content))
+	_ = enc.Close()
+	_ = f.Close()
+}
+
+func TestCanonicalExternalIDAndDedup(t *testing.T) {
+	cases := []struct {
+		adapter string
+		path    string
+		want    string
+	}{
+		{"codex", "/data/imported/mac/codex/rollout-2026-12-07T10-20-30-01a24fd4-1111-2222-3333-444455556666.jsonl.zst", "01a24fd4-1111-2222-3333-444455556666"},
+		{"pi", "/data/imported/mac/pi/2026-12-07T09-38-02-630Z_abcdef-1234.jsonl", "abcdef-1234"},
+		{"gemini", "/data/imported/mac/gemini/projhash__session-2026-12-07T11-00-gem123.json", "2026-12-07T11-00-gem123"},
+		{"claude", "/data/imported/mac/claude/abc-123.jsonl", "abc-123"},
+	}
+	for _, tc := range cases {
+		if got := CanonicalExternalID(tc.adapter, tc.path); got != tc.want {
+			t.Fatalf("CanonicalExternalID(%q, %q) = %q, want %q", tc.adapter, tc.path, got, tc.want)
+		}
+	}
+
+	now := time.Now().UTC()
+	older := worker.ExternalSessionMeta{
+		AdapterName: "gemini",
+		ExternalID:  "sess-1",
+		SourcePath:  "/tmp/old.json",
+		UpdatedAt:   now,
+	}
+	newer := worker.ExternalSessionMeta{
+		AdapterName: "gemini",
+		ExternalID:  "sess-1",
+		SourcePath:  "/tmp/new.json",
+		UpdatedAt:   now.Add(5 * time.Second),
+	}
+	if !shouldReplaceDuplicate(older, newer) {
+		t.Fatalf("expected newer duplicate to replace older")
+	}
+	if shouldReplaceDuplicate(newer, older) {
+		t.Fatalf("expected older duplicate not to replace newer")
+	}
+}
+
+func TestParseSummaryFastBoundedScan(t *testing.T) {
+	tmp := t.TempDir()
+	path := filepath.Join(tmp, "huge.jsonl")
+	var b strings.Builder
+	b.WriteString(`{"type":"session_meta","payload":{"cwd":"/tmp/demo"}}` + "\n")
+	for i := 0; i < 450; i++ {
+		b.WriteString(`{"type":"event_msg","payload":{"type":"heartbeat"}}` + "\n")
+	}
+	b.WriteString(`{"type":"response_item","payload":{"role":"user","content":[{"type":"input_text","text":"tail message beyond cap"}]}}` + "\n")
+	if err := os.WriteFile(path, []byte(b.String()), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	title, _, workdir, err := ParseSummaryFast("codex", path)
+	if err != nil {
+		t.Fatalf("ParseSummaryFast failed: %v", err)
+	}
+	if workdir != "/tmp/demo" {
+		t.Fatalf("expected workdir /tmp/demo, got %q", workdir)
+	}
+	if !strings.Contains(title, "tail message beyond cap") {
+		t.Fatalf("expected ParseSummaryFast to find user title after long preamble, got title=%q", title)
+	}
+}
+
+func TestParseFileWithTimesFallbackAndTailScan(t *testing.T) {
+	tmp := t.TempDir()
+
+	// 1. Fallback to file mtime when JSONL has no explicit timestamps (never time.Now()).
+	noTSPath := filepath.Join(tmp, "no_ts.jsonl")
+	noTSRaw := `{"role":"user","content":"legacy log without timestamp"}` + "\n" +
+		`{"role":"assistant","content":"reply without timestamp"}` + "\n"
+	if err := os.WriteFile(noTSPath, []byte(noTSRaw), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	oldMtime := time.Date(2026, 11, 1, 12, 0, 0, 0, time.UTC)
+	if err := os.Chtimes(noTSPath, oldMtime, oldMtime); err != nil {
+		t.Fatal(err)
+	}
+	events, _, _, _, firstTS, lastTS, err := ParseFileWithTimes("claude", noTSPath, 50)
+	if err != nil {
+		t.Fatalf("ParseFileWithTimes no_ts failed: %v", err)
+	}
+	if !firstTS.Equal(oldMtime) || !lastTS.Equal(oldMtime) {
+		t.Fatalf("expected file mtime fallback %v, got first=%v last=%v", oldMtime, firstTS, lastTS)
+	}
+	for i, ev := range events {
+		if !ev.Timestamp.Equal(oldMtime) {
+			t.Fatalf("event[%d] timestamp = %v, want mtime fallback %v", i, ev.Timestamp, oldMtime)
+		}
+	}
+
+	// 2. Large uncompressed file (>256 KiB): ExtractLastTimestamp tail scan finds exact tail timestamp.
+	bigPath := filepath.Join(tmp, "big.jsonl")
+	bigStart := time.Date(2026, 10, 1, 1, 0, 0, 0, time.UTC)
+	bigEnd := time.Date(2026, 10, 1, 3, 30, 0, 0, time.UTC)
+	var b strings.Builder
+	b.WriteString(`{"timestamp":"` + bigStart.Format(time.RFC3339) + `","role":"user","content":"start"}` + "\n")
+	pad := strings.Repeat("x", 4096)
+	for i := 0; i < 80; i++ {
+		b.WriteString(`{"timestamp":"` + bigStart.Add(time.Duration(i+1)*time.Second).Format(time.RFC3339) + `","role":"assistant","content":"` + pad + `"}` + "\n")
+	}
+	b.WriteString(`{"timestamp":"` + bigEnd.Format(time.RFC3339) + `","role":"assistant","content":"done"}` + "\n")
+	if err := os.WriteFile(bigPath, []byte(b.String()), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if got := ExtractLastTimestamp(bigPath); !got.Equal(bigEnd) {
+		t.Fatalf("ExtractLastTimestamp(big) = %v, want %v", got, bigEnd)
+	}
+	// Truncating maxEvents to 2 still reports the full file's earliest firstTS and latest lastTS.
+	events, _, _, _, firstTS, lastTS, err = ParseFileWithTimes("codex", bigPath, 2)
+	if err != nil {
+		t.Fatalf("ParseFileWithTimes big failed: %v", err)
+	}
+	if len(events) != 2 || !firstTS.Equal(bigStart) || !lastTS.Equal(bigEnd) {
+		t.Fatalf("expected truncated events=2 with full range [%v, %v], got events=%d [%v, %v]", bigStart, bigEnd, len(events), firstTS, lastTS)
+	}
+}

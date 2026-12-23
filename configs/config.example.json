@@ -1,0 +1,74 @@
+{
+  "daemon": {
+    "listen_addr": "127.0.0.1:7788",
+    "socket_path": "~/.axon/axond.sock",
+    "data_dir": "~/.axon",
+    "default_zone": "default"
+  },
+  "feishu": {
+    "bot": {
+      "enabled": false,
+      "app_id": "cli_replace_me",
+      "app_secret_env": "FEISHU_APP_SECRET",
+      "mode": "websocket"
+    },
+    "user_ingestor": {
+      "enabled": false,
+      "token_refresh_lock": "singleflight",
+      "rate_limit": {
+        "qps": 2,
+        "burst": 5,
+        "respect_retry_after": true
+      },
+      "watchlist": {
+        "include_feed_shortcuts": true,
+        "extra_chat_ids": [],
+        "max_total_chats": 20,
+        "poll_interval_sec": 90,
+        "only_unread": true
+      },
+      "digest_cron": "0 12,18 * * 1-5"
+    }
+  },
+  "workers": {
+    "default_interactive": "claude",
+    "default_background": "pi",
+    "entries": {
+      "claude": {
+        "type": "cli",
+        "command": "claude",
+        "allow_background": false
+      },
+      "codex": {
+        "type": "cli",
+        "command": "codex",
+        "allow_background": false
+      },
+      "pi": {
+        "type": "cli",
+        "command": "pi",
+        "allow_background": true
+      },
+      "gemini": {
+        "type": "cli",
+        "command": "gemini",
+        "allow_background": false
+      },
+      "agy": {
+        "type": "cli",
+        "command": "agy",
+        "allow_background": false
+      },
+      "deepseek": {
+        "type": "cli",
+        "command": "dsh",
+        "allow_background": true
+      }
+    }
+  },
+  "onecontext": {
+    "vault_dir": "~/.axon/vault",
+    "skills_dir": "~/.axon/skills",
+    "enable_history_indexer": true
+  }
+}

@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none">
+  <defs>
+    <linearGradient id="axon-bg" x1="8" y1="6" x2="56" y2="58" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#3B5BDB"/>
+      <stop offset="100%" stop-color="#5C7CFA"/>
+    </linearGradient>
+    <linearGradient id="axon-glow" x1="32" y1="12" x2="32" y2="52" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF"/>
+      <stop offset="100%" stop-color="#DBE4FF"/>
+    </linearGradient>
+  </defs>
+  <rect x="4" y="4" width="56" height="56" rx="16" fill="url(#axon-bg)"/>
+  <rect x="4.75" y="4.75" width="54.5" height="54.5" rx="15.25" stroke="#FFFFFF" stroke-opacity="0.18" stroke-width="1.5"/>
+  <!-- Axon neural bridge "A" mark -->
+  <path d="M19 47L32 17L45 47" stroke="url(#axon-glow)" stroke-width="4.5" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M23.5 37H40.5" stroke="#BAC8FF" stroke-width="3.6" stroke-linecap="round"/>
+  <!-- Synapse nodes -->
+  <circle cx="32" cy="17" r="4" fill="#FFFFFF"/>
+  <circle cx="19" cy="47" r="3.2" fill="#EDF2FF"/>
+  <circle cx="45" cy="47" r="3.2" fill="#EDF2FF"/>
+  <circle cx="32" cy="37" r="2.8" fill="#FFFFFF"/>
+</svg>
