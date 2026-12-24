@@ -1,0 +1,665 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Axon — Launch Film (50s)</title>
+  <meta name="description" content="Watch the 50-second cinematic launch film for Axon — the open-source 24/7 Personal Super Agent Control Plane unifying 6 coding engines across Web, Terminal, and Feishu / Lark." />
+  <meta name="theme-color" content="#060912" />
+  <meta property="og:type" content="website" />
+  <meta property="og:title" content="Axon — 50s Cinematic Launch Film" />
+  <meta property="og:description" content="One Go Microkernel. 6 Official Coding Engines. Multi-Surface Takeover, OneMemory MCP, Yamux NodeMesh, and Zero-Loss Self-Upgrade." />
+  <meta property="og:image" content="og-card.svg" />
+  <meta property="og:url" content="https://tyrantlucifer.github.io/axon/promo.html" />
+  <link rel="icon" type="image/svg+xml" href="favicon.svg" />
+
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600;700&family=Space+Grotesk:wght@600;700&display=swap" rel="stylesheet" />
+
+  <link rel="stylesheet" href="promo.css" />
+</head>
+<body class="promo-body">
+  <!-- Interactive Top Header (hidden in headless ?render=1 mode) -->
+  <header class="promo-topbar" id="promo-topbar">
+    <div class="topbar-left">
+      <a href="index.html" class="back-link" id="back-link">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M19 12H5"></path>
+          <polyline points="12 19 5 12 12 5"></polyline>
+        </svg>
+        <span data-ui="back">Back to Axon</span>
+      </a>
+      <span class="topbar-divider"></span>
+      <div class="topbar-title">
+        <img src="favicon.svg" alt="" width="22" height="22" />
+        <span data-ui="filmTitle">Axon Launch Film · 50s</span>
+      </div>
+    </div>
+
+    <div class="topbar-controls">
+      <!-- Aspect Ratio Switcher -->
+      <div class="segmented" role="group" aria-label="Aspect Ratio">
+        <button type="button" class="seg-btn active" data-ratio-btn="16:9">16:9</button>
+        <button type="button" class="seg-btn" data-ratio-btn="9:16">9:16</button>
+      </div>
+
+      <!-- Language Switcher -->
+      <div class="segmented" role="group" aria-label="Language">
+        <button type="button" class="seg-btn active" data-lang-btn="en">EN</button>
+        <button type="button" class="seg-btn" data-lang-btn="zh">中文</button>
+      </div>
+
+      <!-- Audio Toggle -->
+      <button type="button" class="icon-pill" id="btn-audio" title="Toggle synthesized audio">
+        <svg class="audio-icon-on" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"></polygon>
+          <path d="M15.54 8.46a5 5 0 0 1 0 7.07"></path>
+          <path d="M19.07 4.93a10 10 0 0 1 0 14.14"></path>
+        </svg>
+        <svg class="audio-icon-off" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="display:none">
+          <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"></polygon>
+          <line x1="23" y1="9" x2="17" y2="15"></line>
+          <line x1="17" y1="9" x2="23" y2="15"></line>
+        </svg>
+        <span data-ui="sound">SFX</span>
+      </button>
+
+      <!-- Fullscreen -->
+      <button type="button" class="icon-pill" id="btn-fullscreen" title="Fullscreen">
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <polyline points="15 3 21 3 21 9"></polyline>
+          <polyline points="9 21 3 21 3 15"></polyline>
+          <line x1="21" y1="3" x2="14" y2="10"></line>
+          <line x1="3" y1="21" x2="10" y2="14"></line>
+        </svg>
+      </button>
+    </div>
+  </header>
+
+  <!-- Centered Responsive Viewport Frame -->
+  <main class="viewport-shell" id="viewport-shell">
+    <div class="stage-frame" id="stage-frame">
+      <div class="stage" id="stage" data-ratio="16:9">
+        <!-- Deterministic Canvas Neural Backdrop -->
+        <canvas id="bg-canvas" width="1920" height="1080"></canvas>
+        <div class="stage-vignette" aria-hidden="true"></div>
+
+        <!-- Subtle Cinema HUD (visible inside video frame) -->
+        <div class="cinema-hud">
+          <div class="hud-left">
+            <span class="hud-dot"></span>
+            <svg class="hud-hex" width="22" height="22" viewBox="0 0 64 64" fill="none" aria-hidden="true">
+              <path d="M32 8L53 20V44L32 56L11 44V20L32 8Z" stroke="url(#hudGrad)" stroke-width="4" stroke-linejoin="round"/>
+              <circle cx="32" cy="32" r="6" fill="#22d3ee"/>
+              <defs>
+                <linearGradient id="hudGrad" x1="11" y1="8" x2="53" y2="56" gradientUnits="userSpaceOnUse">
+                  <stop offset="0%" stop-color="#22d3ee"/>
+                  <stop offset="50%" stop-color="#818cf8"/>
+                  <stop offset="100%" stop-color="#34d399"/>
+                </linearGradient>
+              </defs>
+            </svg>
+            <span class="hud-brand">AXON</span>
+            <span class="hud-sep">·</span>
+            <span class="hud-tag" data-t="hud.tag">OPEN SOURCE CONTROL PLANE</span>
+          </div>
+          <div class="hud-right">
+            <span class="hud-chapter" id="hud-chapter">01 / 06</span>
+            <span class="hud-chapter-name" id="hud-chapter-name">THE CHAOS</span>
+            <span class="hud-time" id="hud-time">00:00.0</span>
+          </div>
+        </div>
+
+        <!-- ==============================================================
+             SCENE 1 (0s – 7s): THE CHAOS -> IMPLOSION INTO AXON CORE
+             ============================================================== -->
+        <section class="scene scene-1" id="scene-1" aria-label="Scene 1: The Chaos">
+          <div class="scene-header s1-header">
+            <div class="eyebrow eyebrow-rose" data-t="s1.eyebrow">01 · THE FRAGMENTATION PROBLEM</div>
+            <h1 class="display-title" data-t="s1.title">Your AI Agents Are Scattered Everywhere.</h1>
+            <p class="display-sub" data-t="s1.sub">Disconnected tabs, sleeping laptops, lost context, and broken workflows.</p>
+          </div>
+
+          <div class="s1-arena">
+            <!-- 4 Scattered Chaos Terminal Cards -->
+            <div class="chaos-card" id="chaos-0">
+              <div class="win-bar">
+                <span class="dot r"></span><span class="dot y"></span><span class="dot g"></span>
+                <span class="win-title">claude · terminal tab #1</span>
+              </div>
+              <div class="win-body mono">
+                <div class="line dim">$ claude --continue</div>
+                <div class="line">Refactoring auth/middleware.go...</div>
+                <div class="line dim">42 files indexed · 128k tokens</div>
+              </div>
+              <div class="chaos-alert" id="alert-0" data-t="s1.alert0">⚠ LAPTOP SLEPT · PROCESS KILLED</div>
+            </div>
+
+            <div class="chaos-card" id="chaos-1">
+              <div class="win-bar">
+                <span class="dot r"></span><span class="dot y"></span><span class="dot g"></span>
+                <span class="win-title">codex · ssh devbox #2</span>
+              </div>
+              <div class="win-body mono">
+                <div class="line dim">$ codex review --pr 482</div>
+                <div class="line">Scanning store/wal_lock.go...</div>
+                <div class="line dim">Broken pipe (exit 255)</div>
+              </div>
+              <div class="chaos-alert" id="alert-1" data-t="s1.alert1">⚠ SSH DISCONNECTED</div>
+            </div>
+
+            <div class="chaos-card" id="chaos-2">
+              <div class="win-bar">
+                <span class="dot r"></span><span class="dot y"></span><span class="dot g"></span>
+                <span class="win-title">gemini · tmux pane #3</span>
+              </div>
+              <div class="win-body mono">
+                <div class="line dim">$ gemini -p "trace memory leak"</div>
+                <div class="line">Analyzing 310k lines...</div>
+                <div class="line dim">No shared memory with claude</div>
+              </div>
+              <div class="chaos-alert" id="alert-2" data-t="s1.alert2">⚠ CONTEXT ISOLATED</div>
+            </div>
+
+            <div class="chaos-card" id="chaos-3">
+              <div class="win-bar">
+                <span class="dot r"></span><span class="dot y"></span><span class="dot g"></span>
+                <span class="win-title">pi · local shell #4</span>
+              </div>
+              <div class="win-body mono">
+                <div class="line dim">$ pi run fix-tests</div>
+                <div class="line">Running integration suite...</div>
+                <div class="line dim">Can't reach from phone</div>
+              </div>
+              <div class="chaos-alert" id="alert-3" data-t="s1.alert3">⚠ UNREACHABLE ON MOBILE</div>
+            </div>
+
+            <!-- Singularity Convergence Core -->
+            <div class="s1-singularity" id="s1-singularity">
+              <div class="shockwave" id="s1-shockwave"></div>
+              <div class="singularity-hex">
+                <svg viewBox="0 0 120 120" fill="none">
+                  <path d="M60 8L105 34V86L60 112L15 86V34L60 8Z" fill="rgba(6,9,18,0.88)" stroke="url(#s1Grad)" stroke-width="3.5" stroke-linejoin="round"/>
+                  <polygon points="60,26 89,43 89,77 60,94 31,77 31,43" fill="url(#s1Grad)" fill-opacity="0.22" stroke="url(#s1Grad)" stroke-width="2.5"/>
+                  <circle cx="60" cy="60" r="9" fill="#22d3ee"/>
+                  <defs>
+                    <linearGradient id="s1Grad" x1="15" y1="8" x2="105" y2="112" gradientUnits="userSpaceOnUse">
+                      <stop offset="0%" stop-color="#22d3ee"/>
+                      <stop offset="50%" stop-color="#818cf8"/>
+                      <stop offset="100%" stop-color="#34d399"/>
+                    </linearGradient>
+                  </defs>
+                </svg>
+              </div>
+              <div class="singularity-label">AXON</div>
+            </div>
+          </div>
+        </section>
+
+        <!-- ==============================================================
+             SCENE 2 (7s – 16s): ONE MICROKERNEL, 6 OFFICIAL ENGINES
+             ============================================================== -->
+        <section class="scene scene-2" id="scene-2" aria-label="Scene 2: 6 Engines">
+          <div class="scene-header s2-header">
+            <div class="eyebrow eyebrow-cyan" data-t="s2.eyebrow">02 · ONE GO MICROKERNEL</div>
+            <h2 class="display-title" data-t="s2.title">6 Leading Engines. One Canonical Session.</h2>
+            <p class="display-sub" data-t="s2.sub">Unmodified official CLIs · Zero OAuth token scraping · Append-only JSONL durability.</p>
+          </div>
+
+          <div class="s2-stage">
+            <!-- Dynamic SVG Connectors drawn by JS for exact 16:9 / 9:16 coordinates -->
+            <svg class="s2-svg" id="s2-svg" viewBox="0 0 1600 580" preserveAspectRatio="none"></svg>
+
+            <!-- Left Column Engines (16:9) / Top Grid (9:16) -->
+            <div class="engine-col engine-col-left">
+              <div class="eng-node" id="eng-0" data-accent="violet">
+                <div class="eng-badge">CC</div>
+                <div class="eng-info">
+                  <div class="eng-name">Claude Code</div>
+                  <div class="eng-proto mono">claude · stream-json</div>
+                </div>
+                <span class="eng-live">READY</span>
+              </div>
+              <div class="eng-node" id="eng-1" data-accent="emerald">
+                <div class="eng-badge">CX</div>
+                <div class="eng-info">
+                  <div class="eng-name">Codex</div>
+                  <div class="eng-proto mono">codex · app-server / ACP</div>
+                </div>
+                <span class="eng-live">READY</span>
+              </div>
+              <div class="eng-node" id="eng-2" data-accent="amber">
+                <div class="eng-badge">PI</div>
+                <div class="eng-info">
+                  <div class="eng-name">Pi</div>
+                  <div class="eng-proto mono">pi · bidirectional RPC</div>
+                </div>
+                <span class="eng-live">READY</span>
+              </div>
+            </div>
+
+            <!-- Center Axon Microkernel Core -->
+            <div class="kernel-hub" id="s2-hub">
+              <div class="hub-ring hub-ring-outer" id="hub-ring-outer"></div>
+              <div class="hub-ring hub-ring-inner" id="hub-ring-inner"></div>
+              <div class="hub-core">
+                <svg class="hub-logo" viewBox="0 0 64 64" fill="none">
+                  <path d="M32 6L54 19V45L32 58L10 45V19L32 6Z" stroke="url(#hubGrad)" stroke-width="2.8" fill="rgba(6,10,20,0.9)"/>
+                  <polygon points="32,19 43,25.5 43,38.5 32,45 21,38.5 21,25.5" fill="url(#hubGrad)" fill-opacity="0.25" stroke="url(#hubGrad)" stroke-width="2"/>
+                  <circle cx="32" cy="32" r="4.5" fill="#22d3ee"/>
+                  <defs>
+                    <linearGradient id="hubGrad" x1="10" y1="6" x2="54" y2="58" gradientUnits="userSpaceOnUse">
+                      <stop offset="0%" stop-color="#22d3ee"/>
+                      <stop offset="50%" stop-color="#818cf8"/>
+                      <stop offset="100%" stop-color="#34d399"/>
+                    </linearGradient>
+                  </defs>
+                </svg>
+                <div class="hub-name">axond</div>
+                <div class="hub-sub mono">CanonicalSession</div>
+                <div class="hub-meta mono">SQLite WAL + JSONL</div>
+              </div>
+            </div>
+
+            <!-- Right Column Engines -->
+            <div class="engine-col engine-col-right">
+              <div class="eng-node" id="eng-3" data-accent="sky">
+                <div class="eng-badge">GM</div>
+                <div class="eng-info">
+                  <div class="eng-name">Gemini CLI</div>
+                  <div class="eng-proto mono">gemini · stream-json / ACP</div>
+                </div>
+                <span class="eng-live">READY</span>
+              </div>
+              <div class="eng-node" id="eng-4" data-accent="cyan">
+                <div class="eng-badge">AG</div>
+                <div class="eng-info">
+                  <div class="eng-name">Antigravity CLI</div>
+                  <div class="eng-proto mono">agy · persistent ACP</div>
+                </div>
+                <span class="eng-live">READY</span>
+              </div>
+              <div class="eng-node" id="eng-5" data-accent="blue">
+                <div class="eng-badge">DS</div>
+                <div class="eng-info">
+                  <div class="eng-name">DeepSeek Harness</div>
+                  <div class="eng-proto mono">dsh · headless API + bridge</div>
+                </div>
+                <span class="eng-live">READY</span>
+              </div>
+            </div>
+          </div>
+
+          <div class="s2-pill-strip" id="s2-strip">
+            <span class="spec-pill" data-t="s2.pill1">✓ Unmodified Official CLIs</span>
+            <span class="spec-pill" data-t="s2.pill2">✓ Zero OAuth Token Scraping</span>
+            <span class="spec-pill" data-t="s2.pill3">✓ Native Session Resume</span>
+            <span class="spec-pill" data-t="s2.pill4">✓ Single Go Binary</span>
+          </div>
+        </section>
+
+        <!-- ==============================================================
+             SCENE 3 (16s – 26s): MULTI-SURFACE TAKEOVER & /switch MAGIC
+             ============================================================== -->
+        <section class="scene scene-3" id="scene-3" aria-label="Scene 3: Multi-Surface and /switch">
+          <div class="scene-header s3-header">
+            <div class="eyebrow eyebrow-emerald" data-t="s3.eyebrow">03 · MULTI-SURFACE TAKEOVER &amp; /switch</div>
+            <h2 class="display-title" data-t="s3.title">Start on Phone. Attach in Terminal. Switch Mid-Flight.</h2>
+            <p class="display-sub" data-t="s3.sub">Feishu / Lark, Web Console, and Terminal TUI mirror one live event stream.</p>
+          </div>
+
+          <!-- Shared Canonical Stream Ribbon -->
+          <div class="session-ribbon" id="s3-ribbon">
+            <span class="ribbon-dot"></span>
+            <span class="mono">sess_8f2a · fix-mutex-race</span>
+            <span class="ribbon-arrow">━━━</span>
+            <span class="ribbon-engine mono" id="s3-engine-pill">ENGINE: CLAUDE CODE</span>
+            <span class="ribbon-sync" data-t="s3.sync">LIVE 3-WAY SYNC</span>
+          </div>
+
+          <div class="s3-trio">
+            <!-- Surface 1: Feishu / Lark Mobile Card -->
+            <div class="surface-card s3-phone" id="s3-card-0">
+              <div class="card-head">
+                <span class="surf-tag tag-blue">FEISHU / LARK</span>
+                <span class="mono dim" data-t="s3.surf1">Mobile Bot Card</span>
+              </div>
+              <div class="feishu-msg">
+                <div class="feishu-user mono">@axon</div>
+                <div class="feishu-text" data-t="s3.msg">Fix mutex race in store/sqlite.go and verify with -race tests.</div>
+              </div>
+              <div class="feishu-card-ui" id="s3-feishu-card">
+                <div class="fc-header">
+                  <span class="fc-dot"></span>
+                  <span class="mono">Axon · sess_8f2a</span>
+                </div>
+                <div class="fc-body" id="s3-feishu-status" data-t="s3.feishuStatus">Streaming patch from Claude Code...</div>
+                <div class="fc-actions">
+                  <span class="fc-btn active" data-t="s3.btnAttach">Open Web</span>
+                  <span class="fc-btn" data-t="s3.btnSwitch">/switch codex</span>
+                </div>
+              </div>
+            </div>
+
+            <!-- Surface 2: Web Console Live Diff -->
+            <div class="surface-card s3-web" id="s3-card-1">
+              <div class="card-head">
+                <span class="surf-tag tag-cyan">WEB CONSOLE · :7788</span>
+                <span class="mono dim">store/sqlite.go</span>
+              </div>
+              <div class="code-stream mono" id="s3-diff">
+                <div class="code-line ctx"> 142 │ func (s *Store) AppendEvent(e Event) error {</div>
+                <div class="code-line del" id="diff-l1"> 143 │ -   return s.execWAL(e)</div>
+                <div class="code-line add" id="diff-l2"> 143 │ +   s.writeMu.Lock()</div>
+                <div class="code-line add" id="diff-l3"> 144 │ +   defer s.writeMu.Unlock()</div>
+                <div class="code-line add" id="diff-l4"> 145 │ +   return s.execWAL(e)</div>
+                <div class="code-line ctx"> 146 │ }</div>
+              </div>
+              <div class="web-footer mono">
+                <span class="wf-chip" id="s3-web-badge">claude · streaming</span>
+                <span class="wf-chip green" id="s3-web-test" style="opacity:0">✓ -race PASS (14/14)</span>
+              </div>
+            </div>
+
+            <!-- Surface 3: Terminal TUI axon attach + /switch -->
+            <div class="surface-card s3-tui" id="s3-card-2">
+              <div class="card-head">
+                <span class="surf-tag tag-emerald">TERMINAL TUI</span>
+                <span class="mono dim">axon attach</span>
+              </div>
+              <div class="tui-body mono">
+                <div class="tui-line"><span class="prompt">$</span> <span id="s3-tui-cmd1"></span><span class="cursor" id="s3-cur1">▋</span></div>
+                <div class="tui-line cyan" id="s3-tui-out1" style="opacity:0">↳ Attached to sess_8f2a (38 events replayed)</div>
+                <div class="tui-line" id="s3-tui-cmd2-row" style="opacity:0"><span class="prompt">&gt;</span> <span class="amber" id="s3-tui-cmd2"></span><span class="cursor" id="s3-cur2">▋</span></div>
+                <div class="tui-line handoff-line" id="s3-tui-handoff" style="opacity:0">⇄ Handoff: claude → codex (structured digest)</div>
+                <div class="tui-line green" id="s3-tui-pass" style="opacity:0">✓ [codex] go test -race ./internal/store/... PASS</div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Handoff Banner -->
+          <div class="handoff-banner" id="s3-handoff-banner">
+            <span class="hb-icon">⇄</span>
+            <span data-t="s3.handoff">Structured Handoff Complete: Claude Code → Codex · 0 Context Lost</span>
+          </div>
+        </section>
+
+        <!-- ==============================================================
+             SCENE 4 (26s – 35s): SUPER AGENT DELEGATION & ONEMEMORY MCP
+             ============================================================== -->
+        <section class="scene scene-4" id="scene-4" aria-label="Scene 4: Delegation and OneMemory">
+          <div class="scene-header s4-header">
+            <div class="eyebrow eyebrow-indigo" data-t="s4.eyebrow">04 · SUPER AGENT &amp; ONEMEMORY MCP</div>
+            <h2 class="display-title" data-t="s4.title">Parallel Subagents. Shared, Zone-Isolated Memory.</h2>
+            <p class="display-sub" data-t="s4.sub">Fan out specialized agents across engines while OneMemory /mcp keeps corp &amp; general cleanly isolated.</p>
+          </div>
+
+          <div class="s4-layout">
+            <!-- Top: Super Agent Orchestrator -->
+            <div class="orch-node" id="s4-super">
+              <div class="orch-pill mono">@super · Orchestrator</div>
+              <div class="orch-task" data-t="s4.task">"Audit PR #482 for concurrency races &amp; verify A1–A6 architecture invariants"</div>
+            </div>
+
+            <!-- Connector Beams SVG -->
+            <svg class="s4-beams" id="s4-beams" viewBox="0 0 1200 100" preserveAspectRatio="none">
+              <path id="s4-path-l" d="M600,0 C600,52 290,42 290,100" fill="none" stroke="rgba(52,211,153,0.45)" stroke-width="3"/>
+              <path id="s4-path-r" d="M600,0 C600,52 910,42 910,100" fill="none" stroke="rgba(56,189,248,0.45)" stroke-width="3"/>
+              <circle id="s4-dot-l" r="6" fill="#34d399"/>
+              <circle id="s4-dot-r" r="6" fill="#38bdf8"/>
+            </svg>
+
+            <!-- Parallel Subagents -->
+            <div class="subagent-row">
+              <div class="sub-card" id="s4-sub-l">
+                <div class="sub-head">
+                  <span class="sub-name mono">@review</span>
+                  <span class="sub-engine emerald">Codex · Parallel #1</span>
+                </div>
+                <div class="sub-desc" data-t="s4.subL">Scanning 14 files · running race detector &amp; contract tests</div>
+                <div class="prog-track"><div class="prog-fill emerald" id="s4-prog-l"></div></div>
+                <div class="sub-result mono" id="s4-res-l">✓ 0 race conditions · Patch verified</div>
+              </div>
+
+              <div class="sub-card" id="s4-sub-r">
+                <div class="sub-head">
+                  <span class="sub-name mono">@arch</span>
+                  <span class="sub-engine sky">Gemini CLI · Parallel #2</span>
+                </div>
+                <div class="sub-desc" data-t="s4.subR">Verifying A1–A6 import boundaries across 18 Go packages</div>
+                <div class="prog-track"><div class="prog-fill sky" id="s4-prog-r"></div></div>
+                <div class="sub-result mono" id="s4-res-r">✓ A1–A6 clean · Zero cyclic deps</div>
+              </div>
+            </div>
+
+            <!-- Fan-in Consensus Pill -->
+            <div class="consensus-pill" id="s4-consensus">
+              <span class="cp-check">✦</span>
+              <span data-t="s4.consensus">Auto Fan-In Complete · Consensus Synthesized in 11.4s</span>
+            </div>
+
+            <!-- Bottom: OneMemory /mcp Vault with Corp | General Shield -->
+            <div class="memory-vault" id="s4-vault">
+              <div class="vault-head">
+                <span class="vault-badge mono">OneMemory · /mcp</span>
+                <span class="vault-rule" data-t="s4.vaultRule">Warn-First Compliance Router · Zero Cross-Zone Leakage</span>
+              </div>
+              <div class="vault-zones">
+                <div class="zone-box zone-corp">
+                  <div class="zone-title mono"><span>🔒 corp</span> <span class="zone-chip" data-t="s4.corpChip">Internal Workspace</span></div>
+                  <div class="zone-items mono">
+                    <span>• arch-invariants.md</span>
+                    <span>• sqlite-wal-pitfalls.md</span>
+                  </div>
+                </div>
+                <div class="zone-shield">
+                  <div class="shield-icon">
+                    <svg width="34" height="34" viewBox="0 0 24 24" fill="rgba(251,191,36,0.16)" stroke="#fbbf24" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                      <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"></path>
+                      <path d="M9 12l2 2 4-4"></path>
+                    </svg>
+                  </div>
+                  <div class="shield-label mono">ISOLATED</div>
+                </div>
+                <div class="zone-box zone-general">
+                  <div class="zone-title mono"><span>🌐 general</span> <span class="zone-chip" data-t="s4.genChip">Personal Knowledge</span></div>
+                  <div class="zone-items mono">
+                    <span>• go-concurrency-notes.md</span>
+                    <span>• shell-preferences.md</span>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- ==============================================================
+             SCENE 5 (35s – 43s): NODEMESH & ZERO-LOSS SELF-UPGRADE
+             ============================================================== -->
+        <section class="scene scene-5" id="scene-5" aria-label="Scene 5: NodeMesh and Zero-Loss Upgrade">
+          <div class="scene-header s5-header">
+            <div class="eyebrow eyebrow-cyan" data-t="s5.eyebrow">05 · INFRASTRUCTURE GRADE RELIABILITY</div>
+            <h2 class="display-title" data-t="s5.title">Multi-Node Mesh. Zero-Loss Self-Upgrade.</h2>
+            <p class="display-sub" data-t="s5.sub">Link laptops, cloud devboxes, and GPU rigs over Yamux — upgrade live without dropping a single session.</p>
+          </div>
+
+          <div class="s5-grid">
+            <!-- Panel A: NodeMesh -->
+            <div class="infra-panel" id="s5-mesh-panel">
+              <div class="panel-head">
+                <span class="panel-badge cyan mono">NodeMesh · Yamux/WS</span>
+                <span class="mono dim">$ axon node join</span>
+              </div>
+              <div class="mesh-diagram">
+                <svg class="mesh-svg" viewBox="0 0 600 440" preserveAspectRatio="none">
+                  <line x1="120" y1="95" x2="300" y2="355" stroke="rgba(34,211,238,0.55)" stroke-width="2.5" stroke-dasharray="6 6"/>
+                  <line x1="480" y1="95" x2="300" y2="355" stroke="rgba(129,140,248,0.55)" stroke-width="2.5" stroke-dasharray="6 6"/>
+                  <line x1="120" y1="95" x2="480" y2="95" stroke="rgba(52,211,153,0.42)" stroke-width="2.2" stroke-dasharray="5 7"/>
+                  <circle id="mesh-pkt-1" r="6" fill="#22d3ee"/>
+                  <circle id="mesh-pkt-2" r="6" fill="#818cf8"/>
+                  <circle id="mesh-pkt-3" r="5" fill="#34d399"/>
+                </svg>
+                <div class="mesh-node mn-tl" id="mn-0">
+                  <div class="mn-title">MacBook Pro</div>
+                  <div class="mn-meta mono">Local · PTY + CLI</div>
+                  <div class="mn-lat mono">4ms</div>
+                </div>
+                <div class="mesh-node mn-tr" id="mn-1">
+                  <div class="mn-title">GPU Node · H100</div>
+                  <div class="mn-meta mono">Remote Workers</div>
+                  <div class="mn-lat mono">11ms</div>
+                </div>
+                <div class="mesh-node mn-bc" id="mn-2">
+                  <div class="mn-title">Cloud Devbox (Hub)</div>
+                  <div class="mn-meta mono">axond · 24/7 Control Plane</div>
+                  <div class="mn-lat mono green">ONLINE</div>
+                </div>
+              </div>
+            </div>
+
+            <!-- Panel B: Zero-Loss Self-Upgrade -->
+            <div class="infra-panel" id="s5-upg-panel">
+              <div class="panel-head">
+                <span class="panel-badge emerald mono">Zero-Loss Self-Upgrade</span>
+                <span class="mono dim">v0.1.0 → v0.1.1</span>
+              </div>
+              <div class="upgrade-steps">
+                <div class="upg-step" id="upg-0">
+                  <div class="upg-num mono">01</div>
+                  <div class="upg-copy">
+                    <div class="upg-title" data-t="s5.u1t">Drain Active Turns</div>
+                    <div class="upg-sub mono" data-t="s5.u1s">Graceful turn boundary · 0 prompts dropped</div>
+                  </div>
+                  <div class="upg-state mono">DONE</div>
+                </div>
+                <div class="upg-step" id="upg-1">
+                  <div class="upg-num mono">02</div>
+                  <div class="upg-copy">
+                    <div class="upg-title" data-t="s5.u2t">Canary Health Probe</div>
+                    <div class="upg-sub mono" data-t="s5.u2s">Candidate binary boots &amp; passes /healthz</div>
+                  </div>
+                  <div class="upg-state mono">200 OK</div>
+                </div>
+                <div class="upg-step" id="upg-2">
+                  <div class="upg-num mono">03</div>
+                  <div class="upg-copy">
+                    <div class="upg-title" data-t="s5.u3t">Atomic Binary Cutover</div>
+                    <div class="upg-sub mono" data-t="s5.u3s">Zero-downtime swap + WebSocket reconnect</div>
+                  </div>
+                  <div class="upg-state mono">LIVE</div>
+                </div>
+                <div class="upg-step" id="upg-3">
+                  <div class="upg-num mono">04</div>
+                  <div class="upg-copy">
+                    <div class="upg-title" data-t="s5.u4t">Automatic Rollback Guard</div>
+                    <div class="upg-sub mono" data-t="s5.u4s">Instant self-heal on any regression</div>
+                  </div>
+                  <div class="upg-state mono">ARMED</div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- ==============================================================
+             SCENE 6 (43s – 50s): ONE-LINE LAUNCH CTA
+             ============================================================== -->
+        <section class="scene scene-6" id="scene-6" aria-label="Scene 6: Launch CTA">
+          <div class="s6-center">
+            <div class="s6-emblem" id="s6-emblem">
+              <div class="emblem-halo"></div>
+              <svg viewBox="0 0 120 120" fill="none">
+                <rect width="120" height="120" rx="28" fill="rgba(10,16,32,0.9)" stroke="url(#s6Grad)" stroke-width="2.5"/>
+                <path d="M60 18L96 39V81L60 102L24 81V39L60 18Z" stroke="url(#s6Grad)" stroke-width="3.5" stroke-linejoin="round"/>
+                <path d="M60 18V44M96 39L73 52M96 81L73 68M60 102V76M24 81L47 68M24 39L47 52" stroke="url(#s6Grad)" stroke-width="2.4" stroke-linecap="round" stroke-opacity="0.7"/>
+                <polygon points="60,40 77,50 77,70 60,80 43,70 43,50" fill="url(#s6Grad)" fill-opacity="0.24" stroke="url(#s6Grad)" stroke-width="2.6"/>
+                <circle cx="60" cy="60" r="7.5" fill="#22d3ee"/>
+                <defs>
+                  <linearGradient id="s6Grad" x1="20" y1="16" x2="100" y2="104" gradientUnits="userSpaceOnUse">
+                    <stop offset="0%" stop-color="#22d3ee"/>
+                    <stop offset="50%" stop-color="#818cf8"/>
+                    <stop offset="100%" stop-color="#34d399"/>
+                  </linearGradient>
+                </defs>
+              </svg>
+            </div>
+
+            <h2 class="s6-brand" id="s6-brand">Axon</h2>
+            <p class="s6-tagline" id="s6-tagline" data-t="s6.tagline">Your 24/7 Personal Super Agent Control Plane</p>
+
+            <div class="s6-install-card" id="s6-install">
+              <div class="s6-cmd-row mono">
+                <span class="prompt">$</span>
+                <span id="s6-cmd-1"></span><span class="cursor" id="s6-cur-1">▋</span>
+              </div>
+              <div class="s6-cmd-row mono s6-cmd-alt" id="s6-cmd-2-wrap">
+                <span class="prompt">$</span>
+                <span id="s6-cmd-2"></span><span class="cursor" id="s6-cur-2">▋</span>
+              </div>
+            </div>
+
+            <div class="s6-badges" id="s6-badges">
+              <span class="s6-badge s6-badge-star mono">★ github.com/TyrantLucifer/axon</span>
+              <span class="s6-badge mono">Apache-2.0</span>
+              <span class="s6-badge mono">Docker · npm · Single Binary</span>
+            </div>
+
+            <div class="s6-url mono" id="s6-url">https://tyrantlucifer.github.io/axon</div>
+          </div>
+        </section>
+
+        <!-- Cinema Bottom Progress Hairline -->
+        <div class="stage-progress-track">
+          <div class="stage-progress-fill" id="stage-progress-fill"></div>
+        </div>
+      </div>
+    </div>
+  </main>
+
+  <!-- Interactive Playback Control Deck (hidden in headless ?render=1 mode) -->
+  <footer class="promo-dock" id="promo-dock">
+    <div class="dock-inner">
+      <div class="dock-transport">
+        <button type="button" class="play-btn" id="btn-play" aria-label="Play or Pause">
+          <svg id="icon-play" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="display:none">
+            <polygon points="6 4 20 12 6 20 6 4"></polygon>
+          </svg>
+          <svg id="icon-pause" width="16" height="16" viewBox="0 0 24 24" fill="currentColor">
+            <rect x="6" y="4" width="4" height="16" rx="1"></rect>
+            <rect x="14" y="4" width="4" height="16" rx="1"></rect>
+          </svg>
+        </button>
+
+        <button type="button" class="dock-btn" id="btn-restart" title="Restart (R)">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+            <polyline points="1 4 1 10 7 10"></polyline>
+            <path d="M3.51 15a9 9 0 1 0 2.13-9.36L1 10"></path>
+          </svg>
+        </button>
+
+        <span class="dock-time mono" id="dock-time">00:00 / 00:50</span>
+      </div>
+
+      <div class="dock-scrubber-wrap">
+        <input type="range" id="scrubber" class="scrubber" min="0" max="50000" step="10" value="0" aria-label="Timeline scrubber" />
+        <div class="scene-markers">
+          <button type="button" class="marker-btn active" data-jump="0" data-ui="m1">1. Chaos</button>
+          <button type="button" class="marker-btn" data-jump="7000" data-ui="m2">2. 6 Engines</button>
+          <button type="button" class="marker-btn" data-jump="16000" data-ui="m3">3. /switch</button>
+          <button type="button" class="marker-btn" data-jump="26000" data-ui="m4">4. OneMemory</button>
+          <button type="button" class="marker-btn" data-jump="35000" data-ui="m5">5. NodeMesh</button>
+          <button type="button" class="marker-btn" data-jump="43000" data-ui="m6">6. Launch</button>
+        </div>
+      </div>
+
+      <a href="https://github.com/TyrantLucifer/axon" target="_blank" rel="noopener noreferrer" class="dock-star-btn">
+        <span>★</span>
+        <span data-ui="star">Star on GitHub</span>
+      </a>
+    </div>
+  </footer>
+
+  <script src="promo.js"></script>
+</body>
+</html>

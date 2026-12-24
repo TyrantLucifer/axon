@@ -11,6 +11,7 @@
   const I18N = {
     en: {
       pageTitle: 'Axon — Your 24/7 Personal Super Agent Control Plane',
+      'nav.film': 'Launch Film',
       'nav.demo': 'Live Demo',
       'nav.arch': 'Architecture',
       'nav.engines': 'Engines',
@@ -24,6 +25,7 @@
       'hero.subtitle':
         'Unify <strong>Claude Code</strong>, <strong>Codex</strong>, <strong>Pi</strong>, <strong>Gemini CLI</strong>, <strong>Antigravity CLI</strong>, and <strong>DeepSeek Harness</strong> into one event-driven Go microkernel — orchestrate seamlessly from <strong>Web Console</strong>, <strong>Terminal TUI</strong> (<code>axon attach</code>), and <strong>Feishu / Lark</strong>.',
       'hero.cta.start': 'Get Started',
+      'hero.cta.film': 'Watch 50s Film',
       'hero.cta.github': 'GitHub Repo',
       'hero.cta.arch': 'Architecture',
 
@@ -149,6 +151,7 @@
 
     zh: {
       pageTitle: 'Axon — 你的 24/7 个人 Super Agent 控制面',
+      'nav.film': '宣传片',
       'nav.demo': '交互演示',
       'nav.arch': '系统架构',
       'nav.engines': '引擎矩阵',
@@ -162,6 +165,7 @@
       'hero.subtitle':
         '将 <strong>Claude Code</strong>、<strong>Codex</strong>、<strong>Pi</strong>、<strong>Gemini CLI</strong>、<strong>Antigravity CLI</strong> 与 <strong>DeepSeek Harness</strong> 统一进单一事件驱动的 Go 微内核 —— 从 <strong>Web 控制台</strong>、<strong>终端 TUI</strong>（<code>axon attach</code>）与 <strong>飞书 / Lark</strong> 无缝编排。',
       'hero.cta.start': '快速开始',
+      'hero.cta.film': '观看 50s 宣传片',
       'hero.cta.github': 'GitHub 仓库',
       'hero.cta.arch': '查看架构',
 
@@ -887,6 +891,10 @@
     document.querySelectorAll('[data-lang-option]').forEach((pill) => {
       const opt = pill.getAttribute('data-lang-option');
       pill.classList.toggle('active', opt === currentLang);
+    });
+
+    document.querySelectorAll('[data-promo-link]').forEach((a) => {
+      a.setAttribute('href', `promo.html?lang=${currentLang}`);
     });
 
     renderArchSelection(currentArchSelection);
