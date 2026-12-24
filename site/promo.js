@@ -12,17 +12,17 @@
     bpm: 120.43,
     beatMs: 498.2,
     barMs: 1992.8,
-    durationMs: 48000,
-    sceneCuts: [0, 7971, 15942, 23914, 31885, 39856, 48000],
+    durationMs: 44000,
+    sceneCuts: [0, 7971, 11957, 19928, 27899, 35870, 44000],
     bass: [],
     high: [],
     kick: [],
   };
 
-  const DURATION_MS = AUDIO_DATA.durationMs || 48000;
+  const DURATION_MS = AUDIO_DATA.durationMs || 44000;
   const BEAT_MS = AUDIO_DATA.beatMs || 498.2;
   const BAR_MS = AUDIO_DATA.barMs || 1992.8;
-  const CUTS = AUDIO_DATA.sceneCuts || [0, 7971, 15942, 23914, 31885, 39856, 48000];
+  const CUTS = AUDIO_DATA.sceneCuts || [0, 7971, 11957, 19928, 27899, 35870, 44000];
 
   const SCENES = [
     { id: 'scene-1', start: CUTS[0], end: CUTS[1], code: '01 / 06', name: { en: 'THE CHAOS',      zh: '碎片化困局' } },
@@ -33,15 +33,11 @@
     { id: 'scene-6', start: CUTS[5], end: CUTS[6], code: '06 / 06', name: { en: 'LAUNCH AXON',    zh: '一行命令启程' } },
   ];
 
-  // Key high-impact drop/hit timestamps (ms) for camera punch + neon flash
+  // Tasteful glow/punch ONLY on the 2 major musical drops + /switch handoff (no constant flashing!)
   const IMPACT_HITS = [
-    { at: CUTS[1],            strength: 1.00 }, // DROP 1: Scene 2 breakbeat explosion
-    { at: CUTS[2],            strength: 0.78 }, // Scene 3 downbeat cut
-    { at: CUTS[2] + BEAT_MS * 10, strength: 0.85 }, // /switch codex handoff flash
-    { at: CUTS[3],            strength: 0.82 }, // Scene 4 synth bass drop
-    { at: CUTS[3] + BEAT_MS * 8,  strength: 0.65 }, // Consensus fan-in hit
-    { at: CUTS[4],            strength: 0.80 }, // Scene 5 overdrive cut
-    { at: CUTS[5],            strength: 1.00 }, // CLIMAX GLITCH DROP: Scene 6 Launch
+    { at: CUTS[1],                strength: 0.90 }, // DROP 1: Scene 2 breakbeat entry
+    { at: CUTS[2] + BEAT_MS * 10, strength: 0.55 }, // /switch codex handoff glow
+    { at: CUTS[5],                strength: 1.00 }, // CLIMAX GLITCH DROP: Scene 6 Launch
   ];
 
   const TEXT = {
@@ -160,7 +156,7 @@
   const UI_TEXT = {
     en: {
       back: 'Back to Axon',
-      filmTitle: 'Axon Launch Film · 48s',
+      filmTitle: 'Axon Launch Film · 44s',
       sound: 'BGM',
       unmute: 'Tap for Beat-Synced Music',
       star: 'Star on GitHub',
@@ -173,7 +169,7 @@
     },
     zh: {
       back: '返回 Axon 主页',
-      filmTitle: 'Axon 开源宣传片 · 48s',
+      filmTitle: 'Axon 开源宣传片 · 44s',
       sound: '卡点音乐',
       unmute: '点击开启高燃卡点音乐',
       star: 'GitHub Star',
@@ -436,64 +432,66 @@
     bgCtx.fillStyle = '#060912';
     bgCtx.fillRect(0, 0, w, h);
 
-    // Beat-pumping radial auroras
-    const auroraBoost = 0.20 + audio.bass * 0.20 + audio.dropImpact * 0.22;
-    const ax1 = w * (0.24 + 0.08 * Math.sin(tSec * 0.7));
-    const ay1 = h * (0.24 + 0.06 * Math.cos(tSec * 0.55));
-    const r1 = Math.max(w, h) * (0.52 + audio.punch * 0.1);
+    // Calm, luxurious breathing auroras (smooth, zero harsh strobing)
+    const auroraBoost = 0.19 + audio.bass * 0.055 + audio.dropImpact * 0.08;
+    const ax1 = w * (0.24 + 0.05 * Math.sin(tSec * 0.35));
+    const ay1 = h * (0.24 + 0.04 * Math.cos(tSec * 0.28));
+    const r1 = Math.max(w, h) * 0.54;
     const g1 = bgCtx.createRadialGradient(ax1, ay1, 20, ax1, ay1, r1);
     g1.addColorStop(0, `rgba(${pal[0]}, ${auroraBoost.toFixed(3)})`);
     g1.addColorStop(1, 'rgba(6, 9, 18, 0)');
     bgCtx.fillStyle = g1;
     bgCtx.fillRect(0, 0, w, h);
 
-    const ax2 = w * (0.76 + 0.07 * Math.cos(tSec * 0.62));
-    const ay2 = h * (0.74 + 0.06 * Math.sin(tSec * 0.65));
-    const r2 = Math.max(w, h) * (0.48 + audio.high * 0.09);
+    const ax2 = w * (0.76 + 0.05 * Math.cos(tSec * 0.32));
+    const ay2 = h * (0.74 + 0.04 * Math.sin(tSec * 0.34));
+    const r2 = Math.max(w, h) * 0.50;
     const g2 = bgCtx.createRadialGradient(ax2, ay2, 20, ax2, ay2, r2);
-    g2.addColorStop(0, `rgba(${pal[1]}, ${(auroraBoost * 0.92).toFixed(3)})`);
+    g2.addColorStop(0, `rgba(${pal[1]}, ${(auroraBoost * 0.88).toFixed(3)})`);
     g2.addColorStop(1, 'rgba(6, 9, 18, 0)');
     bgCtx.fillStyle = g2;
     bgCtx.fillRect(0, 0, w, h);
 
-    // Moving Dot Grid flashing slightly brighter on kicks
+    // Rock-steady subtle dot grid (slow silky drift, zero blinking)
     const spacing = 48;
-    const driftX = (tSec * 22) % spacing;
-    const driftY = (tSec * 14) % spacing;
-    const dotAlpha = 0.11 + audio.punch * 0.14;
-    bgCtx.fillStyle = `rgba(148, 163, 184, ${dotAlpha.toFixed(3)})`;
+    const driftX = (tSec * 7) % spacing;
+    const driftY = (tSec * 4) % spacing;
+    bgCtx.fillStyle = 'rgba(148, 163, 184, 0.105)';
     for (let x = driftX; x < w; x += spacing) {
       for (let y = driftY; y < h; y += spacing) {
         bgCtx.fillRect(x, y, 2, 2);
       }
     }
 
-    // Expanding Beat Shockwave Ring from center on every beat after Drop 1
-    if (timeMs >= CUTS[1]) {
-      const ringR = lerp(80, Math.min(w, h) * 0.62, easeOutCubic(audio.beatFrac));
-      const ringAlpha = (1 - audio.beatFrac) * (0.14 + audio.bass * 0.22);
-      bgCtx.strokeStyle = `rgba(${pal[0]}, ${ringAlpha.toFixed(3)})`;
-      bgCtx.lineWidth = 2 + audio.punch * 3;
-      bgCtx.beginPath();
-      bgCtx.arc(w * 0.5, h * 0.52, ringR, 0, Math.PI * 2);
-      bgCtx.stroke();
+    // Single refined shockwave ring ONLY on the 2 major Drops (7.97s & 35.87s)
+    for (const dropAt of [CUTS[1], CUTS[5]]) {
+      const dt = timeMs - dropAt;
+      if (dt >= 0 && dt < 700) {
+        const p = dt / 700;
+        const ringR = lerp(90, Math.min(w, h) * 0.58, easeOutCubic(p));
+        const ringAlpha = (1 - p) * 0.28;
+        bgCtx.strokeStyle = `rgba(${pal[0]}, ${ringAlpha.toFixed(3)})`;
+        bgCtx.lineWidth = 2.5;
+        bgCtx.beginPath();
+        bgCtx.arc(w * 0.5, h * 0.52, ringR, 0, Math.PI * 2);
+        bgCtx.stroke();
+      }
     }
 
-    // Neural Particles with beat velocity surge
-    const speedMult = timeMs >= CUTS[1] ? 1.55 : 0.85;
+    // Smooth ambient neural particles (no frantic strobe)
     const pts = PARTICLES.map((p) => {
-      const px = (((p.x + p.vx * tSec * speedMult) % 1) + 1) % 1;
-      const py = (((p.y + p.vy * tSec * speedMult) % 1) + 1) % 1;
+      const px = (((p.x + p.vx * tSec * 0.65) % 1) + 1) % 1;
+      const py = (((p.y + p.vy * tSec * 0.65) % 1) + 1) % 1;
       return {
         x: px * w,
         y: py * h,
-        r: p.r * (1 + audio.punch * 0.45),
-        alpha: 0.28 + 0.35 * audio.punch + 0.2 * (0.5 + 0.5 * Math.sin(tSec * 2.2 + p.phase)),
+        r: p.r,
+        alpha: 0.24 + 0.16 * (0.5 + 0.5 * Math.sin(tSec * 1.1 + p.phase)),
         color: p.hue === 0 ? '34,211,238' : p.hue === 1 ? '129,140,248' : '52,211,153',
       };
     });
 
-    const maxDist = Math.min(w, h) * 0.15;
+    const maxDist = Math.min(w, h) * 0.14;
     bgCtx.lineWidth = 1;
     for (let i = 0; i < pts.length; i++) {
       const a = pts[i];
@@ -504,7 +502,7 @@
         const d2 = dx * dx + dy * dy;
         if (d2 < maxDist * maxDist) {
           const dist = Math.sqrt(d2);
-          const alpha = (1 - dist / maxDist) * (0.12 + audio.high * 0.14);
+          const alpha = (1 - dist / maxDist) * 0.11;
           bgCtx.strokeStyle = `rgba(${pal[0]}, ${alpha.toFixed(3)})`;
           bgCtx.beginPath();
           bgCtx.moveTo(a.x, a.y);
@@ -515,30 +513,30 @@
     }
 
     for (const p of pts) {
-      bgCtx.fillStyle = `rgba(${p.color}, ${clamp(p.alpha, 0, 0.95).toFixed(3)})`;
+      bgCtx.fillStyle = `rgba(${p.color}, ${clamp(p.alpha, 0, 0.7).toFixed(3)})`;
       bgCtx.beginPath();
       bgCtx.arc(p.x, p.y, p.r, 0, Math.PI * 2);
       bgCtx.fill();
     }
 
-    // Sleek Bottom Live Audio-Reactive Spectrum Bars (36 bars mirrored symmetrically)
+    // Sleek, smoothed 36-bar bottom audio spectrum equalizer
     const numBars = 36;
-    const barZoneW = w * 0.72;
+    const barZoneW = w * 0.68;
     const startX = (w - barZoneW) * 0.5;
     const slotW = barZoneW / numBars;
-    const barW = Math.max(4, slotW * 0.52);
-    const maxBarH = state.ratio === '9:16' ? 54 : 44;
+    const barW = Math.max(4, slotW * 0.5);
+    const maxBarH = state.ratio === '9:16' ? 38 : 32;
 
     for (let i = 0; i < numBars; i++) {
       const distCenter = Math.abs(i - (numBars - 1) / 2) / (numBars / 2);
-      const wave = 0.5 + 0.5 * Math.sin(tSec * 14 + i * 0.75);
+      const wave = 0.5 + 0.5 * Math.sin(tSec * 8 + i * 0.65);
       const bandMix = distCenter < 0.45 ? audio.bass : audio.high;
-      const energy = clamp((bandMix * 0.85 + audio.punch * 0.45) * (0.55 + 0.45 * wave) * (1 - distCenter * 0.52), 0.04, 1);
+      const energy = clamp((bandMix * 0.8 + audio.kick * 0.25) * (0.62 + 0.38 * wave) * (1 - distCenter * 0.5), 0.06, 1);
       const bh = energy * maxBarH;
       const bx = startX + i * slotW + (slotW - barW) * 0.5;
       const by = h - 7 - bh;
       const colorMix = distCenter < 0.5 ? pal[0] : pal[1];
-      bgCtx.fillStyle = `rgba(${colorMix}, ${(0.28 + energy * 0.55).toFixed(3)})`;
+      bgCtx.fillStyle = `rgba(${colorMix}, ${(0.22 + energy * 0.38).toFixed(3)})`;
       bgCtx.fillRect(bx, by, barW, bh);
     }
   }
@@ -566,33 +564,26 @@
           { dx: -370, dy: -175 },
         ];
 
-    // Vibration jitter intensifies during riser Bars 3-4
-    const riserIntensity = invLerp(BAR_MS * 1.8, BAR_MS * 3.4, localMs) * (1 - implode);
-
     for (let i = 0; i < 4; i++) {
       const card = document.getElementById(`chaos-${i}`);
       const alertEl = document.getElementById(`alert-${i}`);
 
-      // Slam in on EXACT Beats 1, 2, 3, 4!
+      // Slam in on EXACT Beats 1, 2, 3, 4 (zero high-frequency pixel jitter!)
       const enter = easeOutBack(invLerp(i * BEAT_MS, i * BEAT_MS + 260, localMs));
-      // Crimson alerts slam on EXACT Bar 2 Beats 1, 2, 3, 4!
       const alertStart = BAR_MS + i * BEAT_MS;
       const alertP = easeOutBack(invLerp(alertStart, alertStart + 220, localMs));
 
-      const jitterX = Math.sin(localMs * 0.09 + i * 2.1) * 5 * riserIntensity * (0.4 + audio.high);
-      const jitterY = Math.cos(localMs * 0.11 + i * 1.7) * 4 * riserIntensity * (0.4 + audio.high);
-
-      const tx = lerp(0, centers[i].dx, implode) + jitterX;
-      const ty = lerp((1 - clamp(enter, 0, 1)) * 55, centers[i].dy, implode) + jitterY;
-      const sc = lerp(lerp(0.84, 1, clamp(enter, 0, 1)), 0.12, implode);
-      const rot = lerp(baseRots[i], baseRots[i] * 3.8, implode);
+      const tx = lerp(0, centers[i].dx, implode);
+      const ty = lerp((1 - clamp(enter, 0, 1)) * 50, centers[i].dy, implode);
+      const sc = lerp(lerp(0.86, 1, clamp(enter, 0, 1)), 0.12, implode);
+      const rot = lerp(baseRots[i], baseRots[i] * 3.4, implode);
       const op = clamp(invLerp(i * BEAT_MS, i * BEAT_MS + 140, localMs), 0, 1) * (1 - invLerp(BAR_MS * 3.4, BAR_MS * 3.72, localMs));
 
       card.style.opacity = op.toFixed(3);
       card.style.transform = `translate3d(${tx.toFixed(1)}px, ${ty.toFixed(1)}px, 0) scale(${sc.toFixed(3)}) rotate(${rot.toFixed(2)}deg)`;
 
       alertEl.style.opacity = clamp(invLerp(alertStart, alertStart + 90, localMs), 0, 1).toFixed(3);
-      alertEl.style.transform = `scale(${lerp(1.26, 1, clamp(alertP, 0, 1)).toFixed(3)})`;
+      alertEl.style.transform = `scale(${lerp(1.22, 1, clamp(alertP, 0, 1)).toFixed(3)})`;
     }
 
     const header = document.querySelector('.s1-header');
@@ -611,52 +602,51 @@
   }
 
   function renderScene2(localMs, audio) {
+    // Tight, punchy 2-bar (3986ms / 8-beat) showcase!
     const hub = document.getElementById('s2-hub');
     const outerRing = document.getElementById('hub-ring-outer');
     const innerRing = document.getElementById('hub-ring-inner');
-    const hubEnter = easeOutBack(invLerp(0, 320, localMs));
+    const hubEnter = easeOutBack(invLerp(0, 260, localMs));
 
-    // Hub visibly THUMPS on every kick drum!
-    const kickBounce = 1 + audio.punch * 0.055;
-    hub.style.opacity = clamp(invLerp(0, 160, localMs), 0, 1).toFixed(3);
-    hub.style.transform = `scale(${(lerp(0.55, 1, hubEnter) * kickBounce).toFixed(4)})`;
-    outerRing.style.transform = `rotate(${(localMs * 0.035 + audio.punch * 6).toFixed(1)}deg)`;
-    innerRing.style.transform = `rotate(${(-localMs * 0.048).toFixed(1)}deg)`;
+    // Gentle focal pulse on axond hub (clean, zero eye strain)
+    const kickBounce = 1 + audio.kick * 0.026;
+    hub.style.opacity = clamp(invLerp(0, 130, localMs), 0, 1).toFixed(3);
+    hub.style.transform = `scale(${(lerp(0.62, 1, hubEnter) * kickBounce).toFixed(4)})`;
+    outerRing.style.transform = `rotate(${(localMs * 0.032).toFixed(1)}deg)`;
+    innerRing.style.transform = `rotate(${(-localMs * 0.042).toFixed(1)}deg)`;
 
-    // 6 Engines slam in on EXACT consecutive beats (Beats 1..6 of Scene 2)!
+    // Rapid 6-engine cascade across Beats 1..3 (100ms..1150ms) -> clean hold to cut at 3986ms
     for (let i = 0; i < 6; i++) {
       const node = document.getElementById(`eng-${i}`);
-      const hitAt = i * (BEAT_MS * 0.5) + 180; // Crisp 8th-note rapid cascade!
-      const p = easeOutBack(invLerp(hitAt, hitAt + 280, localMs));
-      const op = clamp(invLerp(hitAt, hitAt + 120, localMs), 0, 1);
-      const xShift = (i < 3 ? -54 : 54) * (1 - clamp(p, 0, 1));
-      const pulse = 1 + audio.punch * 0.018;
+      const hitAt = 100 + i * 200;
+      const p = easeOutBack(invLerp(hitAt, hitAt + 240, localMs));
+      const op = clamp(invLerp(hitAt, hitAt + 100, localMs), 0, 1);
+      const xShift = (i < 3 ? -44 : 44) * (1 - clamp(p, 0, 1));
       node.style.opacity = op.toFixed(3);
-      node.style.transform = `translate3d(${xShift.toFixed(1)}px, 0, 0) scale(${(lerp(0.92, 1, clamp(p, 0, 1)) * pulse).toFixed(4)})`;
+      node.style.transform = `translate3d(${xShift.toFixed(1)}px, 0, 0) scale(${lerp(0.94, 1, clamp(p, 0, 1)).toFixed(4)})`;
 
       const pathEl = document.getElementById(`s2-line-${i}`);
       const pktEl = document.getElementById(`s2-pkt-${i}`);
       if (pathEl && pktEl) {
         const len = pathEl.getTotalLength();
-        const drawP = easeOutQuint(invLerp(hitAt + 80, hitAt + 480, localMs));
+        const drawP = easeOutQuint(invLerp(hitAt + 60, hitAt + 360, localMs));
         pathEl.style.strokeDasharray = `${len}`;
         pathEl.style.strokeDashoffset = `${len * (1 - drawP)}`;
 
-        // Packets race locked to exact bar rhythm
         const cycle = ((localMs / (BEAT_MS * 2)) + i * 0.166) % 1;
         const pt = pathEl.getPointAtLength(cycle * len);
         pktEl.setAttribute('cx', pt.x.toFixed(1));
         pktEl.setAttribute('cy', pt.y.toFixed(1));
-        pktEl.setAttribute('r', (6 + audio.punch * 3.5).toFixed(1));
+        pktEl.setAttribute('r', (6 + audio.kick * 1.8).toFixed(1));
         pktEl.setAttribute('opacity', drawP > 0.7 ? '1' : '0');
       }
     }
 
-    // Bottom spec strip slams on Bar 3 Beat 1
+    // Bottom spec strip pops cleanly on Bar 2 Beat 1 (1993ms)
     const strip = document.getElementById('s2-strip');
-    const stripP = easeOutBack(invLerp(BAR_MS * 1.95, BAR_MS * 1.95 + 320, localMs));
-    strip.style.opacity = clamp(invLerp(BAR_MS * 1.95, BAR_MS * 1.95 + 160, localMs), 0, 1).toFixed(3);
-    strip.style.transform = `translateY(${((1 - clamp(stripP, 0, 1)) * 26).toFixed(1)}px)`;
+    const stripP = easeOutCubic(invLerp(BAR_MS * 0.85, BAR_MS * 0.85 + 260, localMs));
+    strip.style.opacity = stripP.toFixed(3);
+    strip.style.transform = `translateY(${((1 - stripP) * 20).toFixed(1)}px)`;
   }
 
   function renderScene3(localMs, audio) {
@@ -669,7 +659,7 @@
 
     const ribP = easeOutQuint(invLerp(0, 260, localMs));
     ribbon.style.opacity = ribP.toFixed(3);
-    ribbon.style.transform = `translateY(${((1 - ribP) * -18).toFixed(1)}px) scale(${(1 + audio.punch * 0.015).toFixed(4)})`;
+    ribbon.style.transform = `translateY(${((1 - ribP) * -18).toFixed(1)}px)`;
 
     // 3 Surface cards slam on Beats 1, 3, 5!
     const cardStarts = [0, BEAT_MS * 2, BAR_MS];
@@ -722,14 +712,14 @@
     const banner = document.getElementById('s3-handoff-banner');
     const banP = easeOutBack(invLerp(handoffAt, handoffAt + 320, localMs));
     banner.style.opacity = clamp(invLerp(handoffAt, handoffAt + 140, localMs), 0, 1).toFixed(3);
-    banner.style.transform = `translateY(${((1 - clamp(banP, 0, 1)) * 28).toFixed(1)}px) scale(${(1 + (switched ? audio.punch * 0.024 : 0)).toFixed(4)})`;
+    banner.style.transform = `translateY(${((1 - clamp(banP, 0, 1)) * 28).toFixed(1)}px)`;
   }
 
   function renderScene4(localMs, audio) {
     const superEl = document.getElementById('s4-super');
     const superP = easeOutBack(invLerp(0, 280, localMs));
     superEl.style.opacity = clamp(invLerp(0, 140, localMs), 0, 1).toFixed(3);
-    superEl.style.transform = `translateY(${((1 - clamp(superP, 0, 1)) * -26).toFixed(1)}px) scale(${(1 + audio.punch * 0.016).toFixed(4)})`;
+    superEl.style.transform = `translateY(${((1 - clamp(superP, 0, 1)) * -26).toFixed(1)}px)`;
 
     // Fan-out beams shoot out on Beat 2 (498ms)
     ['l', 'r'].forEach((side, idx) => {
@@ -772,7 +762,7 @@
     const cons = document.getElementById('s4-consensus');
     const consP = easeOutBack(invLerp(consAt, consAt + 300, localMs));
     cons.style.opacity = clamp(invLerp(consAt, consAt + 140, localMs), 0, 1).toFixed(3);
-    cons.style.transform = `scale(${(lerp(0.84, 1, clamp(consP, 0, 1)) * (1 + audio.punch * 0.025)).toFixed(4)})`;
+    cons.style.transform = `scale(${lerp(0.86, 1, clamp(consP, 0, 1)).toFixed(4)})`;
 
     // OneMemory Vault locks in on Bar 3 Beat 3 (4982ms)
     const vaultAt = BEAT_MS * 10;
@@ -827,10 +817,10 @@
     const badges = document.getElementById('s6-badges');
     const url = document.getElementById('s6-url');
 
-    // Beat 1 (0ms) CLIMAX DROP: Emblem explodes in & dances to every glitch kick!
+    // Beat 1 (0ms) CLIMAX DROP: Emblem explodes in with subtle refined breathing
     const ep = easeOutBack(invLerp(0, 320, localMs));
     emblem.style.opacity = clamp(invLerp(0, 120, localMs), 0, 1).toFixed(3);
-    emblem.style.transform = `scale(${(lerp(0.45, 1, ep) * (1 + audio.punch * 0.06)).toFixed(4)})`;
+    emblem.style.transform = `scale(${(lerp(0.5, 1, ep) * (1 + audio.kick * 0.024)).toFixed(4)})`;
 
     // Beat 2: Brand title slams
     const bp = easeOutBack(invLerp(BEAT_MS, BEAT_MS + 280, localMs));
@@ -864,7 +854,7 @@
     // Badges slam on Bar 3 Beat 3
     const bdp = easeOutBack(invLerp(BEAT_MS * 10, BEAT_MS * 10 + 300, localMs));
     badges.style.opacity = clamp(invLerp(BEAT_MS * 10, BEAT_MS * 10 + 140, localMs), 0, 1).toFixed(3);
-    badges.style.transform = `translateY(${((1 - clamp(bdp, 0, 1)) * 22).toFixed(1)}px) scale(${(1 + audio.punch * 0.02).toFixed(4)})`;
+    badges.style.transform = `translateY(${((1 - clamp(bdp, 0, 1)) * 22).toFixed(1)}px)`;
 
     const up = easeOutCubic(invLerp(BEAT_MS * 11, BEAT_MS * 11 + 260, localMs));
     url.style.opacity = up.toFixed(3);
@@ -898,13 +888,13 @@
     const audio = sampleAudio(t);
     drawBackground(t, activeIdx, audio);
 
-    // Beat-drop flash overlay
+    // Tasteful radial glow ONLY on major Drops (soft, non-blinding)
     if (beatFlash) {
-      beatFlash.style.opacity = (audio.dropImpact * 0.72).toFixed(3);
+      beatFlash.style.opacity = (audio.dropImpact * 0.24).toFixed(3);
     }
 
-    // Snappy 120ms kinetic whip-cut transitions locked to Bar 1 downbeats!
-    const cutMs = 120;
+    // Snappy 140ms kinetic cuts locked to Bar 1 downbeats — rock-steady frame (zero constant shaking!)
+    const cutMs = 140;
     for (let i = 0; i < SCENES.length; i++) {
       const sc = SCENES[i];
       const el = sceneEls[i];
@@ -915,16 +905,16 @@
         continue;
       }
 
-      const fadeIn = i === 0 ? easeOutCubic(invLerp(0, 200, t)) : easeOutQuint(invLerp(sc.start, sc.start + cutMs, t));
+      const fadeIn = i === 0 ? easeOutCubic(invLerp(0, 220, t)) : easeOutQuint(invLerp(sc.start, sc.start + cutMs, t));
       const fadeOut = i === SCENES.length - 1 ? 1 : 1 - easeInOutCubic(invLerp(sc.end - cutMs, sc.end, t));
       const opacity = clamp(Math.min(fadeIn, fadeOut), 0, 1);
 
       el.style.visibility = opacity > 0.005 ? 'visible' : 'hidden';
       el.style.opacity = opacity.toFixed(3);
 
-      // Camera punch-zoom on drops & beat cuts!
-      const dropZoom = 1 + audio.dropImpact * 0.032 + (i > 0 ? audio.punch * 0.008 : 0);
-      const enterScale = lerp(0.955, 1, fadeIn);
+      // Rock-steady stage: subtle micro-punch ONLY on major Drops (0.014 max), zero beat-to-beat shake
+      const dropZoom = 1 + audio.dropImpact * 0.014;
+      const enterScale = lerp(0.975, 1, fadeIn);
       el.style.transform = `scale(${(enterScale * dropZoom).toFixed(4)})`;
 
       const localMs = Math.max(0, t - sc.start);
@@ -945,7 +935,7 @@
     if (!RENDER_MODE) {
       scrubber.value = String(Math.round(t));
       const sec = Math.floor(t / 1000);
-      dockTime.textContent = `00:${String(sec).padStart(2, '0')} / 00:48`;
+      dockTime.textContent = `00:${String(sec).padStart(2, '0')} / 00:44`;
       markerBtns.forEach((b, idx) => b.classList.toggle('active', idx === activeIdx));
     }
   }

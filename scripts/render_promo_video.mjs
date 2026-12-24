@@ -231,13 +231,17 @@ async function main() {
     if (ff.hasH264) {
       ffArgs.push(
         '-c:v', 'libx264',
+        '-profile:v', 'main',
+        '-level', '4.1',
         '-preset', 'medium',
         '-crf', String(opts.crf),
+        '-maxrate', '4200k',
+        '-bufsize', '8400k',
         '-pix_fmt', 'yuv420p',
         '-movflags', '+faststart'
       );
       if (useAudio) {
-        ffArgs.push('-c:a', 'aac', '-strict', '-2', '-b:a', '192k', '-shortest');
+        ffArgs.push('-c:a', 'aac', '-strict', '-2', '-ar', '44100', '-ac', '2', '-b:a', '192k', '-shortest');
       }
     } else {
       ffArgs.push('-c:v', 'libvpx', '-b:v', '5M', '-deadline', 'good');
