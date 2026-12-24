@@ -1,21 +1,47 @@
 /* ==========================================================================
-   Axon 50s Cinematic Launch Film — Deterministic Timeline Engine
-   Supports Interactive Web Playback (EN/ZH, 16:9/9:16, Web Audio SFX)
-   AND Headless Frame-Exact Export via window.__PROMO__.seek(timeMs)
+   Axon 48s Beat-Synced Cinematic Launch Film
+   100% locked to real audio beat grid (120.43 BPM · promo-bgm.mp3) and
+   30fps audio-reactive bass/kick/high energy curves (promo-beats.js).
    ========================================================================== */
 
 (() => {
   'use strict';
 
-  const DURATION_MS = 50000;
+  const AUDIO_DATA = window.__PROMO_AUDIO__ || {
+    fps: 30,
+    bpm: 120.43,
+    beatMs: 498.2,
+    barMs: 1992.8,
+    durationMs: 48000,
+    sceneCuts: [0, 7971, 15942, 23914, 31885, 39856, 48000],
+    bass: [],
+    high: [],
+    kick: [],
+  };
+
+  const DURATION_MS = AUDIO_DATA.durationMs || 48000;
+  const BEAT_MS = AUDIO_DATA.beatMs || 498.2;
+  const BAR_MS = AUDIO_DATA.barMs || 1992.8;
+  const CUTS = AUDIO_DATA.sceneCuts || [0, 7971, 15942, 23914, 31885, 39856, 48000];
 
   const SCENES = [
-    { id: 'scene-1', start: 0,     end: 7000,  code: '01 / 06', name: { en: 'THE CHAOS',         zh: '碎片化困局' } },
-    { id: 'scene-2', start: 7000,  end: 16000, code: '02 / 06', name: { en: '6 ENGINES',         zh: '六大引擎统一' } },
-    { id: 'scene-3', start: 16000, end: 26000, code: '03 / 06', name: { en: 'MULTI-SURFACE',     zh: '跨端无缝接管' } },
-    { id: 'scene-4', start: 26000, end: 35000, code: '04 / 06', name: { en: 'ONEMEMORY MCP',     zh: '委派与共享记忆' } },
-    { id: 'scene-5', start: 35000, end: 43000, code: '05 / 06', name: { en: 'MESH & UPGRADE',    zh: '多机网格与热升级' } },
-    { id: 'scene-6', start: 43000, end: 50000, code: '06 / 06', name: { en: 'LAUNCH AXON',       zh: '一行命令启程' } },
+    { id: 'scene-1', start: CUTS[0], end: CUTS[1], code: '01 / 06', name: { en: 'THE CHAOS',      zh: '碎片化困局' } },
+    { id: 'scene-2', start: CUTS[1], end: CUTS[2], code: '02 / 06', name: { en: '6 ENGINES',      zh: '六大引擎统一' } },
+    { id: 'scene-3', start: CUTS[2], end: CUTS[3], code: '03 / 06', name: { en: 'MULTI-SURFACE',  zh: '跨端无缝接管' } },
+    { id: 'scene-4', start: CUTS[3], end: CUTS[4], code: '04 / 06', name: { en: 'ONEMEMORY MCP',  zh: '委派与共享记忆' } },
+    { id: 'scene-5', start: CUTS[4], end: CUTS[5], code: '05 / 06', name: { en: 'MESH & UPGRADE', zh: '多机网格与热升级' } },
+    { id: 'scene-6', start: CUTS[5], end: CUTS[6], code: '06 / 06', name: { en: 'LAUNCH AXON',    zh: '一行命令启程' } },
+  ];
+
+  // Key high-impact drop/hit timestamps (ms) for camera punch + neon flash
+  const IMPACT_HITS = [
+    { at: CUTS[1],            strength: 1.00 }, // DROP 1: Scene 2 breakbeat explosion
+    { at: CUTS[2],            strength: 0.78 }, // Scene 3 downbeat cut
+    { at: CUTS[2] + BEAT_MS * 10, strength: 0.85 }, // /switch codex handoff flash
+    { at: CUTS[3],            strength: 0.82 }, // Scene 4 synth bass drop
+    { at: CUTS[3] + BEAT_MS * 8,  strength: 0.65 }, // Consensus fan-in hit
+    { at: CUTS[4],            strength: 0.80 }, // Scene 5 overdrive cut
+    { at: CUTS[5],            strength: 1.00 }, // CLIMAX GLITCH DROP: Scene 6 Launch
   ];
 
   const TEXT = {
@@ -134,8 +160,8 @@
   const UI_TEXT = {
     en: {
       back: 'Back to Axon',
-      filmTitle: 'Axon Launch Film · 50s',
-      sound: 'SFX',
+      filmTitle: 'Axon Launch Film · 48s',
+      sound: 'BGM',
       star: 'Star on GitHub',
       m1: '1. Chaos',
       m2: '2. 6 Engines',
@@ -146,8 +172,8 @@
     },
     zh: {
       back: '返回 Axon 主页',
-      filmTitle: 'Axon 开源宣传片 · 50s',
-      sound: '音效',
+      filmTitle: 'Axon 开源宣传片 · 48s',
+      sound: '卡点音乐',
       star: 'GitHub Star',
       m1: '1. 困局',
       m2: '2. 六引擎',
@@ -158,7 +184,6 @@
     },
   };
 
-  // Query parameters for deterministic headless export or deep links
   const params = new URLSearchParams(window.location.search);
   const RENDER_MODE = params.get('render') === '1';
 
@@ -167,11 +192,8 @@
     ratio: params.get('ratio') === '9:16' ? '9:16' : '16:9',
     timeMs: 0,
     playing: !RENDER_MODE,
-    soundEnabled: false,
+    soundEnabled: true,
     lastFrameTs: 0,
-    lastSceneIdx: -1,
-    audioCtx: null,
-    firedCues: new Set(),
   };
 
   if (RENDER_MODE) {
@@ -184,6 +206,8 @@
   const viewportShell = document.getElementById('viewport-shell');
   const bgCanvas = document.getElementById('bg-canvas');
   const bgCtx = bgCanvas.getContext('2d');
+  const beatFlash = document.getElementById('beat-flash');
+  const bgmAudio = document.getElementById('bgm-audio');
 
   const hudChapter = document.getElementById('hud-chapter');
   const hudChapterName = document.getElementById('hud-chapter-name');
@@ -209,12 +233,13 @@
   const lerp = (a, b, t) => a + (b - a) * t;
   const invLerp = (a, b, v) => clamp((v - a) / (b - a), 0, 1);
   const easeOutCubic = (t) => 1 - Math.pow(1 - clamp(t, 0, 1), 3);
+  const easeOutQuint = (t) => 1 - Math.pow(1 - clamp(t, 0, 1), 5);
   const easeInOutCubic = (t) => {
     const x = clamp(t, 0, 1);
     return x < 0.5 ? 4 * x * x * x : 1 - Math.pow(-2 * x + 2, 3) / 2;
   };
   const easeOutBack = (t) => {
-    const c1 = 1.70158;
+    const c1 = 1.9;
     const c3 = c1 + 1;
     const x = clamp(t, 0, 1);
     return 1 + c3 * Math.pow(x - 1, 3) + c1 * Math.pow(x - 1, 2);
@@ -223,6 +248,40 @@
   function typeSlice(str, progress) {
     const n = Math.floor(clamp(progress, 0, 1) * str.length);
     return str.slice(0, n);
+  }
+
+  // Real Audio Envelope Sampler (interpolated smoothly from 30fps promo-beats.js)
+  function sampleAudio(timeMs) {
+    const idxF = clamp((timeMs / 1000) * AUDIO_DATA.fps, 0, Math.max(0, AUDIO_DATA.bass.length - 1));
+    const i0 = Math.floor(idxF);
+    const i1 = Math.min(AUDIO_DATA.bass.length - 1, i0 + 1);
+    const frac = idxF - i0;
+
+    const get = (arr) => (arr.length ? lerp(arr[i0] || 0, arr[i1] || 0, frac) / 99 : 0);
+    const bass = get(AUDIO_DATA.bass);
+    const high = get(AUDIO_DATA.high);
+    const kick = get(AUDIO_DATA.kick);
+
+    // Musical beat phase (exact 120.43 BPM grid)
+    const beatPos = timeMs / BEAT_MS;
+    const beatFrac = beatPos - Math.floor(beatPos);
+    const gridPulse = Math.exp(-beatFrac * 7.5);
+    const barFrac = (timeMs % BAR_MS) / BAR_MS;
+    const barPulse = Math.exp(-barFrac * 10);
+
+    // Combined real kick + musical grid punch
+    const punch = clamp(Math.max(kick, gridPulse * (timeMs >= CUTS[1] ? 0.85 : 0.35)), 0, 1);
+
+    // Impact drop flash envelope
+    let dropImpact = 0;
+    for (const h of IMPACT_HITS) {
+      const dt = timeMs - h.at;
+      if (dt >= 0 && dt < 420) {
+        dropImpact = Math.max(dropImpact, Math.exp(-(dt / 115)) * h.strength);
+      }
+    }
+
+    return { bass, high, kick, punch, gridPulse, barPulse, beatPos, beatFrac, dropImpact };
   }
 
   // Deterministic Seeded PRNG for Particle Field
@@ -238,12 +297,12 @@
   }
 
   const rand = mulberry32(20260401);
-  const PARTICLES = Array.from({ length: 68 }, () => ({
+  const PARTICLES = Array.from({ length: 74 }, () => ({
     x: rand(),
     y: rand(),
-    vx: (rand() - 0.5) * 0.018,
-    vy: (rand() - 0.5) * 0.018,
-    r: 1.4 + rand() * 2.6,
+    vx: (rand() - 0.5) * 0.028,
+    vy: (rand() - 0.5) * 0.028,
+    r: 1.5 + rand() * 2.8,
     phase: rand() * Math.PI * 2,
     hue: rand() > 0.5 ? 0 : rand() > 0.5 ? 1 : 2,
   }));
@@ -305,14 +364,12 @@
     });
 
     langBtns.forEach((b) => b.classList.toggle('active', b.dataset.langBtn === state.lang));
-    if (backLink) {
-      backLink.href = `index.html?lang=${state.lang}`;
-    }
+    if (backLink) backLink.href = `index.html?lang=${state.lang}`;
     renderAt(state.timeMs);
   }
 
   // =========================================================================
-  // Scene 2 Dynamic Connector SVG (Adapts to 16:9 and 9:16)
+  // Scene 2 Dynamic Connector SVG
   // =========================================================================
 
   let s2Connectors = [];
@@ -347,78 +404,93 @@
     svg.innerHTML = s2Connectors
       .map(
         (c, i) => `
-          <path id="s2-line-${i}" d="${c.d}" fill="none" stroke="${c.color}" stroke-opacity="0.38" stroke-width="3" stroke-linecap="round"/>
-          <circle id="s2-pkt-${i}" r="6.5" fill="${c.color}"/>
+          <path id="s2-line-${i}" d="${c.d}" fill="none" stroke="${c.color}" stroke-opacity="0.42" stroke-width="3.2" stroke-linecap="round"/>
+          <circle id="s2-pkt-${i}" r="7" fill="${c.color}"/>
         `
       )
       .join('');
   }
 
   // =========================================================================
-  // Deterministic Background Canvas Renderer
+  // Beat-Reactive Background Canvas + Live Audio Spectrum + Kick Shockwaves
   // =========================================================================
 
   const SCENE_PALETTES = [
-    ['rgba(251, 113, 133, 0.22)', 'rgba(251, 191, 36, 0.14)'], // S1 Chaos
-    ['rgba(34, 211, 238, 0.24)', 'rgba(129, 140, 248, 0.22)'], // S2 Engines
-    ['rgba(52, 211, 153, 0.20)', 'rgba(34, 211, 238, 0.20)'],  // S3 Multi-Surface
-    ['rgba(129, 140, 248, 0.24)', 'rgba(56, 189, 248, 0.18)'], // S4 Delegation
-    ['rgba(34, 211, 238, 0.22)', 'rgba(52, 211, 153, 0.20)'],  // S5 NodeMesh
-    ['rgba(34, 211, 238, 0.28)', 'rgba(129, 140, 248, 0.26)'], // S6 Launch
+    ['251, 113, 133', '251, 191, 36'],  // S1 Chaos (Rose / Amber)
+    ['34, 211, 238',  '129, 140, 248'], // S2 Drop 1 (Cyan / Indigo)
+    ['52, 211, 153',  '34, 211, 238'],  // S3 Multi-Surface (Emerald / Cyan)
+    ['129, 140, 248', '56, 189, 248'],  // S4 Delegation (Indigo / Sky)
+    ['34, 211, 238',  '52, 211, 153'],  // S5 NodeMesh (Cyan / Emerald)
+    ['34, 211, 238',  '167, 139, 250'], // S6 Climax Finale (Cyan / Violet)
   ];
 
-  function drawBackground(timeMs, sceneIdx) {
+  function drawBackground(timeMs, sceneIdx, audio) {
     const w = bgCanvas.width;
     const h = bgCanvas.height;
     const tSec = timeMs / 1000;
+    const pal = SCENE_PALETTES[sceneIdx] || SCENE_PALETTES[0];
 
-    // Base Obsidian Fill
     bgCtx.fillStyle = '#060912';
     bgCtx.fillRect(0, 0, w, h);
 
-    // Subtle Breathing Auroras
-    const pal = SCENE_PALETTES[sceneIdx] || SCENE_PALETTES[0];
-    const ax1 = w * (0.24 + 0.08 * Math.sin(tSec * 0.45));
-    const ay1 = h * (0.24 + 0.06 * Math.cos(tSec * 0.35));
-    const g1 = bgCtx.createRadialGradient(ax1, ay1, 20, ax1, ay1, Math.max(w, h) * 0.55);
-    g1.addColorStop(0, pal[0]);
+    // Beat-pumping radial auroras
+    const auroraBoost = 0.20 + audio.bass * 0.20 + audio.dropImpact * 0.22;
+    const ax1 = w * (0.24 + 0.08 * Math.sin(tSec * 0.7));
+    const ay1 = h * (0.24 + 0.06 * Math.cos(tSec * 0.55));
+    const r1 = Math.max(w, h) * (0.52 + audio.punch * 0.1);
+    const g1 = bgCtx.createRadialGradient(ax1, ay1, 20, ax1, ay1, r1);
+    g1.addColorStop(0, `rgba(${pal[0]}, ${auroraBoost.toFixed(3)})`);
     g1.addColorStop(1, 'rgba(6, 9, 18, 0)');
     bgCtx.fillStyle = g1;
     bgCtx.fillRect(0, 0, w, h);
 
-    const ax2 = w * (0.76 + 0.07 * Math.cos(tSec * 0.38));
-    const ay2 = h * (0.74 + 0.06 * Math.sin(tSec * 0.42));
-    const g2 = bgCtx.createRadialGradient(ax2, ay2, 20, ax2, ay2, Math.max(w, h) * 0.52);
-    g2.addColorStop(0, pal[1]);
+    const ax2 = w * (0.76 + 0.07 * Math.cos(tSec * 0.62));
+    const ay2 = h * (0.74 + 0.06 * Math.sin(tSec * 0.65));
+    const r2 = Math.max(w, h) * (0.48 + audio.high * 0.09);
+    const g2 = bgCtx.createRadialGradient(ax2, ay2, 20, ax2, ay2, r2);
+    g2.addColorStop(0, `rgba(${pal[1]}, ${(auroraBoost * 0.92).toFixed(3)})`);
     g2.addColorStop(1, 'rgba(6, 9, 18, 0)');
     bgCtx.fillStyle = g2;
     bgCtx.fillRect(0, 0, w, h);
 
-    // Subtle Moving Cyber Dot Grid
+    // Moving Dot Grid flashing slightly brighter on kicks
     const spacing = 48;
-    const driftX = (tSec * 10) % spacing;
-    const driftY = (tSec * 6) % spacing;
-    bgCtx.fillStyle = 'rgba(148, 163, 184, 0.13)';
+    const driftX = (tSec * 22) % spacing;
+    const driftY = (tSec * 14) % spacing;
+    const dotAlpha = 0.11 + audio.punch * 0.14;
+    bgCtx.fillStyle = `rgba(148, 163, 184, ${dotAlpha.toFixed(3)})`;
     for (let x = driftX; x < w; x += spacing) {
       for (let y = driftY; y < h; y += spacing) {
         bgCtx.fillRect(x, y, 2, 2);
       }
     }
 
-    // Deterministic Neural Particles + Filaments
+    // Expanding Beat Shockwave Ring from center on every beat after Drop 1
+    if (timeMs >= CUTS[1]) {
+      const ringR = lerp(80, Math.min(w, h) * 0.62, easeOutCubic(audio.beatFrac));
+      const ringAlpha = (1 - audio.beatFrac) * (0.14 + audio.bass * 0.22);
+      bgCtx.strokeStyle = `rgba(${pal[0]}, ${ringAlpha.toFixed(3)})`;
+      bgCtx.lineWidth = 2 + audio.punch * 3;
+      bgCtx.beginPath();
+      bgCtx.arc(w * 0.5, h * 0.52, ringR, 0, Math.PI * 2);
+      bgCtx.stroke();
+    }
+
+    // Neural Particles with beat velocity surge
+    const speedMult = timeMs >= CUTS[1] ? 1.55 : 0.85;
     const pts = PARTICLES.map((p) => {
-      const px = (((p.x + p.vx * tSec) % 1) + 1) % 1;
-      const py = (((p.y + p.vy * tSec) % 1) + 1) % 1;
+      const px = (((p.x + p.vx * tSec * speedMult) % 1) + 1) % 1;
+      const py = (((p.y + p.vy * tSec * speedMult) % 1) + 1) % 1;
       return {
         x: px * w,
         y: py * h,
-        r: p.r,
-        alpha: 0.25 + 0.35 * (0.5 + 0.5 * Math.sin(tSec * 1.4 + p.phase)),
+        r: p.r * (1 + audio.punch * 0.45),
+        alpha: 0.28 + 0.35 * audio.punch + 0.2 * (0.5 + 0.5 * Math.sin(tSec * 2.2 + p.phase)),
         color: p.hue === 0 ? '34,211,238' : p.hue === 1 ? '129,140,248' : '52,211,153',
       };
     });
 
-    const maxDist = Math.min(w, h) * 0.16;
+    const maxDist = Math.min(w, h) * 0.15;
     bgCtx.lineWidth = 1;
     for (let i = 0; i < pts.length; i++) {
       const a = pts[i];
@@ -429,8 +501,8 @@
         const d2 = dx * dx + dy * dy;
         if (d2 < maxDist * maxDist) {
           const dist = Math.sqrt(d2);
-          const alpha = (1 - dist / maxDist) * 0.16;
-          bgCtx.strokeStyle = `rgba(34, 211, 238, ${alpha.toFixed(3)})`;
+          const alpha = (1 - dist / maxDist) * (0.12 + audio.high * 0.14);
+          bgCtx.strokeStyle = `rgba(${pal[0]}, ${alpha.toFixed(3)})`;
           bgCtx.beginPath();
           bgCtx.moveTo(a.x, a.y);
           bgCtx.lineTo(b.x, b.y);
@@ -440,21 +512,43 @@
     }
 
     for (const p of pts) {
-      bgCtx.fillStyle = `rgba(${p.color}, ${p.alpha.toFixed(3)})`;
+      bgCtx.fillStyle = `rgba(${p.color}, ${clamp(p.alpha, 0, 0.95).toFixed(3)})`;
       bgCtx.beginPath();
       bgCtx.arc(p.x, p.y, p.r, 0, Math.PI * 2);
       bgCtx.fill();
     }
+
+    // Sleek Bottom Live Audio-Reactive Spectrum Bars (36 bars mirrored symmetrically)
+    const numBars = 36;
+    const barZoneW = w * 0.72;
+    const startX = (w - barZoneW) * 0.5;
+    const slotW = barZoneW / numBars;
+    const barW = Math.max(4, slotW * 0.52);
+    const maxBarH = state.ratio === '9:16' ? 54 : 44;
+
+    for (let i = 0; i < numBars; i++) {
+      const distCenter = Math.abs(i - (numBars - 1) / 2) / (numBars / 2);
+      const wave = 0.5 + 0.5 * Math.sin(tSec * 14 + i * 0.75);
+      const bandMix = distCenter < 0.45 ? audio.bass : audio.high;
+      const energy = clamp((bandMix * 0.85 + audio.punch * 0.45) * (0.55 + 0.45 * wave) * (1 - distCenter * 0.52), 0.04, 1);
+      const bh = energy * maxBarH;
+      const bx = startX + i * slotW + (slotW - barW) * 0.5;
+      const by = h - 7 - bh;
+      const colorMix = distCenter < 0.5 ? pal[0] : pal[1];
+      bgCtx.fillStyle = `rgba(${colorMix}, ${(0.28 + energy * 0.55).toFixed(3)})`;
+      bgCtx.fillRect(bx, by, barW, bh);
+    }
   }
 
   // =========================================================================
-  // Per-Scene Deterministic Frame Renderers
+  // Beat-Locked Per-Scene Renderers
   // =========================================================================
 
-  function renderScene1(localMs) {
+  function renderScene1(localMs, audio) {
     const isPortrait = state.ratio === '9:16';
     const baseRots = [-3.2, 2.8, 2.2, -2.6];
-    const implode = easeInOutCubic(invLerp(4700, 6100, localMs));
+    // Implosion locks right to Bar 4 (5978ms -> 7550ms) leading into DROP 1 at 7971ms
+    const implode = easeInOutCubic(invLerp(BAR_MS * 2.85, BAR_MS * 3.72, localMs));
     const centers = isPortrait
       ? [
           { dx: 240, dy: 430 },
@@ -469,82 +563,100 @@
           { dx: -370, dy: -175 },
         ];
 
+    // Vibration jitter intensifies during riser Bars 3-4
+    const riserIntensity = invLerp(BAR_MS * 1.8, BAR_MS * 3.4, localMs) * (1 - implode);
+
     for (let i = 0; i < 4; i++) {
       const card = document.getElementById(`chaos-${i}`);
       const alertEl = document.getElementById(`alert-${i}`);
-      const enter = easeOutCubic(invLerp(i * 280, i * 280 + 750, localMs));
-      const alertP = easeOutBack(invLerp(2350 + i * 320, 2850 + i * 320, localMs));
 
-      const tx = lerp(0, centers[i].dx, implode);
-      const ty = lerp((1 - enter) * 44, centers[i].dy, implode);
-      const sc = lerp(lerp(0.9, 1, enter), 0.14, implode);
-      const rot = lerp(baseRots[i], baseRots[i] * 3.5, implode);
-      const op = enter * (1 - invLerp(5400, 6100, localMs));
+      // Slam in on EXACT Beats 1, 2, 3, 4!
+      const enter = easeOutBack(invLerp(i * BEAT_MS, i * BEAT_MS + 260, localMs));
+      // Crimson alerts slam on EXACT Bar 2 Beats 1, 2, 3, 4!
+      const alertStart = BAR_MS + i * BEAT_MS;
+      const alertP = easeOutBack(invLerp(alertStart, alertStart + 220, localMs));
+
+      const jitterX = Math.sin(localMs * 0.09 + i * 2.1) * 5 * riserIntensity * (0.4 + audio.high);
+      const jitterY = Math.cos(localMs * 0.11 + i * 1.7) * 4 * riserIntensity * (0.4 + audio.high);
+
+      const tx = lerp(0, centers[i].dx, implode) + jitterX;
+      const ty = lerp((1 - clamp(enter, 0, 1)) * 55, centers[i].dy, implode) + jitterY;
+      const sc = lerp(lerp(0.84, 1, clamp(enter, 0, 1)), 0.12, implode);
+      const rot = lerp(baseRots[i], baseRots[i] * 3.8, implode);
+      const op = clamp(invLerp(i * BEAT_MS, i * BEAT_MS + 140, localMs), 0, 1) * (1 - invLerp(BAR_MS * 3.4, BAR_MS * 3.72, localMs));
 
       card.style.opacity = op.toFixed(3);
       card.style.transform = `translate3d(${tx.toFixed(1)}px, ${ty.toFixed(1)}px, 0) scale(${sc.toFixed(3)}) rotate(${rot.toFixed(2)}deg)`;
 
-      alertEl.style.opacity = clamp(alertP, 0, 1).toFixed(3);
-      alertEl.style.transform = `scale(${lerp(1.18, 1, clamp(alertP, 0, 1)).toFixed(3)})`;
+      alertEl.style.opacity = clamp(invLerp(alertStart, alertStart + 90, localMs), 0, 1).toFixed(3);
+      alertEl.style.transform = `scale(${lerp(1.26, 1, clamp(alertP, 0, 1)).toFixed(3)})`;
     }
 
-    // Header fades out as singularity blooms
     const header = document.querySelector('.s1-header');
-    header.style.opacity = (1 - invLerp(4800, 5650, localMs)).toFixed(3);
+    header.style.opacity = (1 - invLerp(BAR_MS * 2.95, BAR_MS * 3.45, localMs)).toFixed(3);
 
-    // Singularity Axon Core Bloom
+    // Singularity Axon Core charges right before DROP 1 (7971ms)
     const sing = document.getElementById('s1-singularity');
     const shock = document.getElementById('s1-shockwave');
-    const bloom = easeOutBack(invLerp(5350, 6500, localMs));
-    sing.style.opacity = clamp(invLerp(5300, 5900, localMs), 0, 1).toFixed(3);
-    sing.style.transform = `translate(-50%, -50%) scale(${lerp(0.15, 1.06, bloom).toFixed(3)})`;
+    const charge = easeOutBack(invLerp(BAR_MS * 3.25, BAR_MS * 3.92, localMs));
+    sing.style.opacity = clamp(invLerp(BAR_MS * 3.2, BAR_MS * 3.55, localMs), 0, 1).toFixed(3);
+    sing.style.transform = `translate(-50%, -50%) scale(${lerp(0.15, 1.15 + audio.punch * 0.08, charge).toFixed(3)})`;
 
-    const shockP = easeOutCubic(invLerp(5450, 6900, localMs));
-    shock.style.opacity = (shockP > 0 ? (1 - shockP) * 0.9 : 0).toFixed(3);
-    shock.style.transform = `translate(-50%, -50%) scale(${lerp(0.3, 4.2, shockP).toFixed(3)})`;
+    const shockP = easeOutCubic(invLerp(BAR_MS * 3.55, BAR_MS * 4.0, localMs));
+    shock.style.opacity = (shockP > 0 ? (1 - shockP) * 0.95 : 0).toFixed(3);
+    shock.style.transform = `translate(-50%, -50%) scale(${lerp(0.25, 4.4, shockP).toFixed(3)})`;
   }
 
-  function renderScene2(localMs) {
+  function renderScene2(localMs, audio) {
     const hub = document.getElementById('s2-hub');
     const outerRing = document.getElementById('hub-ring-outer');
     const innerRing = document.getElementById('hub-ring-inner');
-    const hubEnter = easeOutBack(invLerp(0, 900, localMs));
+    const hubEnter = easeOutBack(invLerp(0, 320, localMs));
 
-    hub.style.opacity = clamp(invLerp(0, 600, localMs), 0, 1).toFixed(3);
-    hub.style.transform = `scale(${lerp(0.5, 1, hubEnter).toFixed(3)})`;
-    outerRing.style.transform = `rotate(${(localMs * 0.018).toFixed(1)}deg)`;
-    innerRing.style.transform = `rotate(${(-localMs * 0.025).toFixed(1)}deg)`;
+    // Hub visibly THUMPS on every kick drum!
+    const kickBounce = 1 + audio.punch * 0.055;
+    hub.style.opacity = clamp(invLerp(0, 160, localMs), 0, 1).toFixed(3);
+    hub.style.transform = `scale(${(lerp(0.55, 1, hubEnter) * kickBounce).toFixed(4)})`;
+    outerRing.style.transform = `rotate(${(localMs * 0.035 + audio.punch * 6).toFixed(1)}deg)`;
+    innerRing.style.transform = `rotate(${(-localMs * 0.048).toFixed(1)}deg)`;
 
+    // 6 Engines slam in on EXACT consecutive beats (Beats 1..6 of Scene 2)!
     for (let i = 0; i < 6; i++) {
       const node = document.getElementById(`eng-${i}`);
-      const p = easeOutCubic(invLerp(450 + i * 260, 1250 + i * 260, localMs));
-      const xShift = (i < 3 ? -36 : 36) * (1 - p);
-      node.style.opacity = p.toFixed(3);
-      node.style.transform = `translate3d(${xShift.toFixed(1)}px, 0, 0) scale(${lerp(0.94, 1, p).toFixed(3)})`;
+      const hitAt = i * (BEAT_MS * 0.5) + 180; // Crisp 8th-note rapid cascade!
+      const p = easeOutBack(invLerp(hitAt, hitAt + 280, localMs));
+      const op = clamp(invLerp(hitAt, hitAt + 120, localMs), 0, 1);
+      const xShift = (i < 3 ? -54 : 54) * (1 - clamp(p, 0, 1));
+      const pulse = 1 + audio.punch * 0.018;
+      node.style.opacity = op.toFixed(3);
+      node.style.transform = `translate3d(${xShift.toFixed(1)}px, 0, 0) scale(${(lerp(0.92, 1, clamp(p, 0, 1)) * pulse).toFixed(4)})`;
 
       const pathEl = document.getElementById(`s2-line-${i}`);
       const pktEl = document.getElementById(`s2-pkt-${i}`);
       if (pathEl && pktEl) {
         const len = pathEl.getTotalLength();
-        const drawP = easeOutCubic(invLerp(1000 + i * 220, 2100 + i * 220, localMs));
+        const drawP = easeOutQuint(invLerp(hitAt + 80, hitAt + 480, localMs));
         pathEl.style.strokeDasharray = `${len}`;
         pathEl.style.strokeDashoffset = `${len * (1 - drawP)}`;
 
-        const cycle = ((localMs / 1800) + i * 0.17) % 1;
+        // Packets race locked to exact bar rhythm
+        const cycle = ((localMs / (BEAT_MS * 2)) + i * 0.166) % 1;
         const pt = pathEl.getPointAtLength(cycle * len);
         pktEl.setAttribute('cx', pt.x.toFixed(1));
         pktEl.setAttribute('cy', pt.y.toFixed(1));
-        pktEl.setAttribute('opacity', drawP > 0.85 ? '0.95' : '0');
+        pktEl.setAttribute('r', (6 + audio.punch * 3.5).toFixed(1));
+        pktEl.setAttribute('opacity', drawP > 0.7 ? '1' : '0');
       }
     }
 
+    // Bottom spec strip slams on Bar 3 Beat 1
     const strip = document.getElementById('s2-strip');
-    const stripP = easeOutCubic(invLerp(3600, 4600, localMs));
-    strip.style.opacity = stripP.toFixed(3);
-    strip.style.transform = `translateY(${((1 - stripP) * 20).toFixed(1)}px)`;
+    const stripP = easeOutBack(invLerp(BAR_MS * 1.95, BAR_MS * 1.95 + 320, localMs));
+    strip.style.opacity = clamp(invLerp(BAR_MS * 1.95, BAR_MS * 1.95 + 160, localMs), 0, 1).toFixed(3);
+    strip.style.transform = `translateY(${((1 - clamp(stripP, 0, 1)) * 26).toFixed(1)}px)`;
   }
 
-  function renderScene3(localMs) {
+  function renderScene3(localMs, audio) {
     const dict = TEXT[state.lang];
     const ribbon = document.getElementById('s3-ribbon');
     const enginePill = document.getElementById('s3-engine-pill');
@@ -552,147 +664,159 @@
     const webBadge = document.getElementById('s3-web-badge');
     const webTest = document.getElementById('s3-web-test');
 
-    const ribP = easeOutCubic(invLerp(100, 800, localMs));
+    const ribP = easeOutQuint(invLerp(0, 260, localMs));
     ribbon.style.opacity = ribP.toFixed(3);
-    ribbon.style.transform = `translateY(${((1 - ribP) * -14).toFixed(1)}px)`;
+    ribbon.style.transform = `translateY(${((1 - ribP) * -18).toFixed(1)}px) scale(${(1 + audio.punch * 0.015).toFixed(4)})`;
 
-    // 3 Surface cards cascade in
+    // 3 Surface cards slam on Beats 1, 3, 5!
+    const cardStarts = [0, BEAT_MS * 2, BAR_MS];
     for (let i = 0; i < 3; i++) {
       const card = document.getElementById(`s3-card-${i}`);
-      const enter = easeOutCubic(invLerp(450 + i * 550, 1250 + i * 550, localMs));
-      card.style.opacity = enter.toFixed(3);
-      card.style.transform = `translateY(${((1 - enter) * 32).toFixed(1)}px)`;
+      const enter = easeOutBack(invLerp(cardStarts[i], cardStarts[i] + 300, localMs));
+      const op = clamp(invLerp(cardStarts[i], cardStarts[i] + 140, localMs), 0, 1);
+      card.style.opacity = op.toFixed(3);
+      card.style.transform = `translateY(${((1 - clamp(enter, 0, 1)) * 42).toFixed(1)}px)`;
     }
 
-    // Web diff lines reveal progressively
+    // Web diff lines pop on exact 8th notes across Bar 2
     const diffIds = ['diff-l1', 'diff-l2', 'diff-l3', 'diff-l4'];
     diffIds.forEach((id, idx) => {
       const el = document.getElementById(id);
-      const p = easeOutCubic(invLerp(2000 + idx * 360, 2500 + idx * 360, localMs));
-      el.style.opacity = p.toFixed(3);
+      const t0 = BEAT_MS * 2.5 + idx * (BEAT_MS * 0.5);
+      el.style.opacity = easeOutCubic(invLerp(t0, t0 + 140, localMs)).toFixed(3);
     });
 
-    // Terminal typing: axon attach sess_8f2a
+    // Terminal typing locked to Bar 2 -> Bar 3
     const cmd1 = 'axon attach sess_8f2a';
-    const cmd1P = invLerp(3200, 4500, localMs);
+    const cmd1P = invLerp(BAR_MS + 180, BAR_MS + BEAT_MS * 2.2, localMs);
     document.getElementById('s3-tui-cmd1').textContent = typeSlice(cmd1, cmd1P);
     document.getElementById('s3-cur1').style.opacity = cmd1P > 0 && cmd1P < 1 ? '1' : '0';
 
-    document.getElementById('s3-tui-out1').style.opacity = easeOutCubic(invLerp(4600, 5100, localMs)).toFixed(3);
+    document.getElementById('s3-tui-out1').style.opacity = easeOutCubic(invLerp(BAR_MS + BEAT_MS * 2.4, BAR_MS + BEAT_MS * 2.9, localMs)).toFixed(3);
 
-    // Terminal typing: /switch codex
+    // /switch codex executes cleanly right into the Bar 3 Beat 3 HANDOFF HIT (BEAT_MS * 10 = 4982ms)
+    const cmd2Start = BAR_MS * 2;
     const cmd2Row = document.getElementById('s3-tui-cmd2-row');
-    cmd2Row.style.opacity = localMs >= 5200 ? '1' : '0';
+    cmd2Row.style.opacity = localMs >= cmd2Start ? '1' : '0';
     const cmd2 = '/switch codex';
-    const cmd2P = invLerp(5350, 6400, localMs);
+    const cmd2P = invLerp(cmd2Start + 60, cmd2Start + BEAT_MS * 1.7, localMs);
     document.getElementById('s3-tui-cmd2').textContent = typeSlice(cmd2, cmd2P);
     document.getElementById('s3-cur2').style.opacity = cmd2P > 0 && cmd2P < 1 ? '1' : '0';
 
-    const switched = localMs >= 6600;
-    document.getElementById('s3-tui-handoff').style.opacity = easeOutCubic(invLerp(6550, 7100, localMs)).toFixed(3);
-    document.getElementById('s3-tui-pass').style.opacity = easeOutCubic(invLerp(7500, 8100, localMs)).toFixed(3);
+    const handoffAt = BEAT_MS * 10; // Exact Bar 3 Beat 3!
+    const passAt = BAR_MS * 3;      // Exact Bar 4 Beat 1!
+    const switched = localMs >= handoffAt;
+    document.getElementById('s3-tui-handoff').style.opacity = easeOutCubic(invLerp(handoffAt, handoffAt + 180, localMs)).toFixed(3);
+    document.getElementById('s3-tui-pass').style.opacity = easeOutCubic(invLerp(passAt, passAt + 180, localMs)).toFixed(3);
 
-    // Live sync state across all 3 surfaces once /switch fires
     enginePill.textContent = switched ? 'ENGINE: CODEX (HANDOFF)' : 'ENGINE: CLAUDE CODE';
     enginePill.classList.toggle('switched', switched);
 
     webBadge.textContent = switched ? 'codex · verified' : 'claude · streaming';
-    webTest.style.opacity = easeOutCubic(invLerp(7600, 8200, localMs)).toFixed(3);
-    feishuStatus.textContent = localMs >= 7800 ? dict['s3.feishuDone'] : dict['s3.feishuStatus'];
+    webTest.style.opacity = easeOutCubic(invLerp(passAt, passAt + 180, localMs)).toFixed(3);
+    feishuStatus.textContent = localMs >= passAt ? dict['s3.feishuDone'] : dict['s3.feishuStatus'];
 
-    // Bottom Handoff Banner
     const banner = document.getElementById('s3-handoff-banner');
-    const banP = easeOutBack(invLerp(6800, 7700, localMs));
-    banner.style.opacity = clamp(invLerp(6800, 7400, localMs), 0, 1).toFixed(3);
-    banner.style.transform = `translateY(${((1 - clamp(banP, 0, 1)) * 24).toFixed(1)}px)`;
+    const banP = easeOutBack(invLerp(handoffAt, handoffAt + 320, localMs));
+    banner.style.opacity = clamp(invLerp(handoffAt, handoffAt + 140, localMs), 0, 1).toFixed(3);
+    banner.style.transform = `translateY(${((1 - clamp(banP, 0, 1)) * 28).toFixed(1)}px) scale(${(1 + (switched ? audio.punch * 0.024 : 0)).toFixed(4)})`;
   }
 
-  function renderScene4(localMs) {
+  function renderScene4(localMs, audio) {
     const superEl = document.getElementById('s4-super');
-    const superP = easeOutCubic(invLerp(100, 800, localMs));
-    superEl.style.opacity = superP.toFixed(3);
-    superEl.style.transform = `translateY(${((1 - superP) * -20).toFixed(1)}px)`;
+    const superP = easeOutBack(invLerp(0, 280, localMs));
+    superEl.style.opacity = clamp(invLerp(0, 140, localMs), 0, 1).toFixed(3);
+    superEl.style.transform = `translateY(${((1 - clamp(superP, 0, 1)) * -26).toFixed(1)}px) scale(${(1 + audio.punch * 0.016).toFixed(4)})`;
 
-    // Fan-out beams + animated energy dots
+    // Fan-out beams shoot out on Beat 2 (498ms)
     ['l', 'r'].forEach((side, idx) => {
       const path = document.getElementById(`s4-path-${side}`);
       const dot = document.getElementById(`s4-dot-${side}`);
       const len = path.getTotalLength();
-      const draw = easeOutCubic(invLerp(750, 1700, localMs));
+      const draw = easeOutQuint(invLerp(BEAT_MS * 0.8, BEAT_MS * 1.9, localMs));
       path.style.strokeDasharray = `${len}`;
       path.style.strokeDashoffset = `${len * (1 - draw)}`;
 
-      const cyc = ((localMs / 1300) + idx * 0.35) % 1;
+      const cyc = ((localMs / (BEAT_MS * 1.5)) + idx * 0.35) % 1;
       const pt = path.getPointAtLength(cyc * len);
       dot.setAttribute('cx', pt.x.toFixed(1));
       dot.setAttribute('cy', pt.y.toFixed(1));
-      dot.setAttribute('opacity', draw > 0.7 ? '1' : '0');
+      dot.setAttribute('r', (5.5 + audio.punch * 3).toFixed(1));
+      dot.setAttribute('opacity', draw > 0.65 ? '1' : '0');
     });
 
-    // Parallel Subagent Cards + Progress Bars
+    // Subagents slam on Beat 3 (996ms)
     const subL = document.getElementById('s4-sub-l');
     const subR = document.getElementById('s4-sub-r');
-    const cardP = easeOutCubic(invLerp(1200, 2100, localMs));
-    subL.style.opacity = cardP.toFixed(3);
-    subL.style.transform = `translateX(${((1 - cardP) * -32).toFixed(1)}px)`;
-    subR.style.opacity = cardP.toFixed(3);
-    subR.style.transform = `translateX(${((1 - cardP) * 32).toFixed(1)}px)`;
+    const cardP = easeOutBack(invLerp(BEAT_MS * 2, BEAT_MS * 2 + 300, localMs));
+    const cardOp = clamp(invLerp(BEAT_MS * 2, BEAT_MS * 2 + 140, localMs), 0, 1);
+    subL.style.opacity = cardOp.toFixed(3);
+    subL.style.transform = `translateX(${((1 - clamp(cardP, 0, 1)) * -44).toFixed(1)}px)`;
+    subR.style.opacity = cardOp.toFixed(3);
+    subR.style.transform = `translateX(${((1 - clamp(cardP, 0, 1)) * 44).toFixed(1)}px)`;
 
-    const progL = easeInOutCubic(invLerp(2000, 4600, localMs));
-    const progR = easeInOutCubic(invLerp(2150, 4900, localMs));
+    // Progress bars race to 100% right on Bar 3 Beat 1 (BEAT_MS * 8 = 3986ms)
+    const progL = easeInOutCubic(invLerp(BEAT_MS * 2.5, BEAT_MS * 7.6, localMs));
+    const progR = easeInOutCubic(invLerp(BEAT_MS * 2.8, BEAT_MS * 7.9, localMs));
     document.getElementById('s4-prog-l').style.width = `${(progL * 100).toFixed(1)}%`;
     document.getElementById('s4-prog-r').style.width = `${(progR * 100).toFixed(1)}%`;
 
-    document.getElementById('s4-res-l').style.opacity = easeOutCubic(invLerp(4500, 5100, localMs)).toFixed(3);
-    document.getElementById('s4-res-r').style.opacity = easeOutCubic(invLerp(4800, 5400, localMs)).toFixed(3);
+    document.getElementById('s4-res-l').style.opacity = easeOutCubic(invLerp(BEAT_MS * 7.5, BEAT_MS * 8.0, localMs)).toFixed(3);
+    document.getElementById('s4-res-r').style.opacity = easeOutCubic(invLerp(BEAT_MS * 7.8, BEAT_MS * 8.3, localMs)).toFixed(3);
 
-    // Consensus Pill
+    // Consensus slams on Bar 3 Beat 1 (3986ms)
+    const consAt = BAR_MS * 2;
     const cons = document.getElementById('s4-consensus');
-    const consP = easeOutBack(invLerp(5200, 6000, localMs));
-    cons.style.opacity = clamp(invLerp(5200, 5800, localMs), 0, 1).toFixed(3);
-    cons.style.transform = `scale(${lerp(0.88, 1, clamp(consP, 0, 1)).toFixed(3)})`;
+    const consP = easeOutBack(invLerp(consAt, consAt + 300, localMs));
+    cons.style.opacity = clamp(invLerp(consAt, consAt + 140, localMs), 0, 1).toFixed(3);
+    cons.style.transform = `scale(${(lerp(0.84, 1, clamp(consP, 0, 1)) * (1 + audio.punch * 0.025)).toFixed(4)})`;
 
-    // OneMemory Vault rises smoothly
+    // OneMemory Vault locks in on Bar 3 Beat 3 (4982ms)
+    const vaultAt = BEAT_MS * 10;
     const vault = document.getElementById('s4-vault');
-    const vaultP = easeOutCubic(invLerp(2500, 3500, localMs));
-    vault.style.opacity = vaultP.toFixed(3);
-    vault.style.transform = `translateY(${((1 - vaultP) * 28).toFixed(1)}px)`;
+    const vaultP = easeOutBack(invLerp(vaultAt, vaultAt + 320, localMs));
+    vault.style.opacity = clamp(invLerp(vaultAt, vaultAt + 140, localMs), 0, 1).toFixed(3);
+    vault.style.transform = `translateY(${((1 - clamp(vaultP, 0, 1)) * 34).toFixed(1)}px)`;
   }
 
-  function renderScene5(localMs) {
+  function renderScene5(localMs, audio) {
     const meshPanel = document.getElementById('s5-mesh-panel');
     const upgPanel = document.getElementById('s5-upg-panel');
 
-    const mp = easeOutCubic(invLerp(150, 1000, localMs));
-    const up = easeOutCubic(invLerp(450, 1300, localMs));
-    meshPanel.style.opacity = mp.toFixed(3);
-    meshPanel.style.transform = `translateY(${((1 - mp) * 28).toFixed(1)}px)`;
-    upgPanel.style.opacity = up.toFixed(3);
-    upgPanel.style.transform = `translateY(${((1 - up) * 28).toFixed(1)}px)`;
+    const mp = easeOutBack(invLerp(0, 300, localMs));
+    const up = easeOutBack(invLerp(BEAT_MS, BEAT_MS + 300, localMs));
+    meshPanel.style.opacity = clamp(invLerp(0, 140, localMs), 0, 1).toFixed(3);
+    meshPanel.style.transform = `translateY(${((1 - clamp(mp, 0, 1)) * 36).toFixed(1)}px)`;
+    upgPanel.style.opacity = clamp(invLerp(BEAT_MS, BEAT_MS + 140, localMs), 0, 1).toFixed(3);
+    upgPanel.style.transform = `translateY(${((1 - clamp(up, 0, 1)) * 36).toFixed(1)}px)`;
 
-    // Animate 3 Yamux packets across mesh lines
+    // Yamux packets race synced to BPM
     const segs = [
-      { id: 'mesh-pkt-1', x1: 120, y1: 95, x2: 300, y2: 355, speed: 1500, off: 0.0 },
-      { id: 'mesh-pkt-2', x1: 480, y1: 95, x2: 300, y2: 355, speed: 1700, off: 0.4 },
-      { id: 'mesh-pkt-3', x1: 120, y1: 95, x2: 480, y2: 95,  speed: 2100, off: 0.2 },
+      { id: 'mesh-pkt-1', x1: 120, y1: 95, x2: 300, y2: 355, speed: BEAT_MS * 2,   off: 0.0 },
+      { id: 'mesh-pkt-2', x1: 480, y1: 95, x2: 300, y2: 355, speed: BEAT_MS * 2,   off: 0.5 },
+      { id: 'mesh-pkt-3', x1: 120, y1: 95, x2: 480, y2: 95,  speed: BEAT_MS * 2.5, off: 0.25 },
     ];
     segs.forEach((s) => {
       const el = document.getElementById(s.id);
       const raw = ((localMs / s.speed) + s.off) % 2;
-      const t = raw <= 1 ? raw : 2 - raw; // ping-pong bidirectional Yamux relay
+      const t = raw <= 1 ? raw : 2 - raw;
       el.setAttribute('cx', lerp(s.x1, s.x2, t).toFixed(1));
       el.setAttribute('cy', lerp(s.y1, s.y2, t).toFixed(1));
+      el.setAttribute('r', (5.5 + audio.punch * 3).toFixed(1));
     });
 
-    // Zero-loss self-upgrade 4 sequential steps
+    // 4 Zero-Loss Self-Upgrade steps light up BAM-BAM-BAM-BAM on exact Beats 4, 6, 8, 10!
     for (let i = 0; i < 4; i++) {
       const step = document.getElementById(`upg-${i}`);
-      const active = localMs >= 1600 + i * 1150;
+      const hitAt = BAR_MS + i * (BEAT_MS * 2);
+      const active = localMs >= hitAt;
       step.classList.toggle('active', active);
+      const justHit = active && localMs - hitAt < 260 ? Math.exp(-((localMs - hitAt) / 90)) : 0;
+      step.style.transform = `scale(${(1 + justHit * 0.035).toFixed(4)})`;
     }
   }
 
-  function renderScene6(localMs) {
+  function renderScene6(localMs, audio) {
     const emblem = document.getElementById('s6-emblem');
     const brand = document.getElementById('s6-brand');
     const tag = document.getElementById('s6-tagline');
@@ -700,46 +824,51 @@
     const badges = document.getElementById('s6-badges');
     const url = document.getElementById('s6-url');
 
-    const ep = easeOutBack(invLerp(0, 950, localMs));
-    emblem.style.opacity = clamp(invLerp(0, 600, localMs), 0, 1).toFixed(3);
-    emblem.style.transform = `scale(${lerp(0.55, 1, ep).toFixed(3)})`;
+    // Beat 1 (0ms) CLIMAX DROP: Emblem explodes in & dances to every glitch kick!
+    const ep = easeOutBack(invLerp(0, 320, localMs));
+    emblem.style.opacity = clamp(invLerp(0, 120, localMs), 0, 1).toFixed(3);
+    emblem.style.transform = `scale(${(lerp(0.45, 1, ep) * (1 + audio.punch * 0.06)).toFixed(4)})`;
 
-    const bp = easeOutCubic(invLerp(350, 1100, localMs));
-    brand.style.opacity = bp.toFixed(3);
-    brand.style.transform = `translateY(${((1 - bp) * 22).toFixed(1)}px)`;
+    // Beat 2: Brand title slams
+    const bp = easeOutBack(invLerp(BEAT_MS, BEAT_MS + 280, localMs));
+    brand.style.opacity = clamp(invLerp(BEAT_MS, BEAT_MS + 120, localMs), 0, 1).toFixed(3);
+    brand.style.transform = `translateY(${((1 - clamp(bp, 0, 1)) * 28).toFixed(1)}px)`;
 
-    const tp = easeOutCubic(invLerp(650, 1350, localMs));
+    // Beat 3: Tagline slams
+    const tp = easeOutCubic(invLerp(BEAT_MS * 2, BEAT_MS * 2 + 240, localMs));
     tag.style.opacity = tp.toFixed(3);
-    tag.style.transform = `translateY(${((1 - tp) * 18).toFixed(1)}px)`;
+    tag.style.transform = `translateY(${((1 - tp) * 20).toFixed(1)}px)`;
 
-    const cp = easeOutCubic(invLerp(1000, 1650, localMs));
-    card.style.opacity = cp.toFixed(3);
-    card.style.transform = `translateY(${((1 - cp) * 24).toFixed(1)}px)`;
+    // Beat 4: Install card slams
+    const cp = easeOutBack(invLerp(BEAT_MS * 3, BEAT_MS * 3 + 280, localMs));
+    card.style.opacity = clamp(invLerp(BEAT_MS * 3, BEAT_MS * 3 + 120, localMs), 0, 1).toFixed(3);
+    card.style.transform = `translateY(${((1 - clamp(cp, 0, 1)) * 28).toFixed(1)}px)`;
 
-    // Crisp One-Line Typewriter
+    // Rapid rhythmic typewriter across Bar 2 -> Bar 3
     const cmd1 = 'curl -fsSL https://raw.githubusercontent.com/TyrantLucifer/axon/main/scripts/install.sh | bash';
     const cmd2 = 'npm i -g @tyrantlucifer/axon-cli';
 
-    const p1 = invLerp(1350, 3400, localMs);
+    const p1 = invLerp(BAR_MS, BAR_MS * 1.92, localMs);
     document.getElementById('s6-cmd-1').textContent = typeSlice(cmd1, p1);
     document.getElementById('s6-cur-1').style.opacity = p1 > 0 && p1 < 1 ? '1' : '0';
 
     const cmd2Wrap = document.getElementById('s6-cmd-2-wrap');
-    cmd2Wrap.style.opacity = localMs >= 3350 ? '1' : '0';
-    const p2 = invLerp(3500, 4450, localMs);
+    cmd2Wrap.style.opacity = localMs >= BAR_MS * 2 ? '1' : '0';
+    const p2 = invLerp(BAR_MS * 2, BAR_MS * 2.55, localMs);
     document.getElementById('s6-cmd-2').textContent = typeSlice(cmd2, p2);
     document.getElementById('s6-cur-2').style.opacity = p2 > 0 && p2 < 1 ? '1' : '0';
 
-    const bdp = easeOutCubic(invLerp(4300, 5150, localMs));
-    badges.style.opacity = bdp.toFixed(3);
-    badges.style.transform = `translateY(${((1 - bdp) * 18).toFixed(1)}px)`;
+    // Badges slam on Bar 3 Beat 3
+    const bdp = easeOutBack(invLerp(BEAT_MS * 10, BEAT_MS * 10 + 300, localMs));
+    badges.style.opacity = clamp(invLerp(BEAT_MS * 10, BEAT_MS * 10 + 140, localMs), 0, 1).toFixed(3);
+    badges.style.transform = `translateY(${((1 - clamp(bdp, 0, 1)) * 22).toFixed(1)}px) scale(${(1 + audio.punch * 0.02).toFixed(4)})`;
 
-    const up = easeOutCubic(invLerp(4700, 5500, localMs));
+    const up = easeOutCubic(invLerp(BEAT_MS * 11, BEAT_MS * 11 + 260, localMs));
     url.style.opacity = up.toFixed(3);
   }
 
   // =========================================================================
-  // Master Deterministic Render Function (0ms .. 50000ms)
+  // Master Deterministic Beat-Locked Renderer (0ms .. 48000ms)
   // =========================================================================
 
   function formatTime(ms) {
@@ -755,7 +884,6 @@
     const t = clamp(timeMs, 0, DURATION_MS);
     state.timeMs = t;
 
-    // Determine active scene
     let activeIdx = SCENES.length - 1;
     for (let i = 0; i < SCENES.length; i++) {
       if (t >= SCENES[i].start && t < SCENES[i].end) {
@@ -764,40 +892,47 @@
       }
     }
 
-    // Draw background canvas
-    drawBackground(t, activeIdx);
+    const audio = sampleAudio(t);
+    drawBackground(t, activeIdx, audio);
 
-    // Cross-fade scenes cleanly over 420ms boundaries
-    const fadeMs = 420;
+    // Beat-drop flash overlay
+    if (beatFlash) {
+      beatFlash.style.opacity = (audio.dropImpact * 0.72).toFixed(3);
+    }
+
+    // Snappy 120ms kinetic whip-cut transitions locked to Bar 1 downbeats!
+    const cutMs = 120;
     for (let i = 0; i < SCENES.length; i++) {
       const sc = SCENES[i];
       const el = sceneEls[i];
-      const visible = t >= sc.start - 50 && t <= sc.end + fadeMs;
+      const visible = t >= sc.start - 20 && t <= sc.end + cutMs;
       if (!visible) {
         el.style.opacity = '0';
         el.style.visibility = 'hidden';
         continue;
       }
 
-      const fadeIn = i === 0 ? easeOutCubic(invLerp(0, 350, t)) : easeOutCubic(invLerp(sc.start, sc.start + fadeMs, t));
-      const fadeOut = i === SCENES.length - 1 ? 1 : 1 - easeInOutCubic(invLerp(sc.end - fadeMs, sc.end, t));
+      const fadeIn = i === 0 ? easeOutCubic(invLerp(0, 200, t)) : easeOutQuint(invLerp(sc.start, sc.start + cutMs, t));
+      const fadeOut = i === SCENES.length - 1 ? 1 : 1 - easeInOutCubic(invLerp(sc.end - cutMs, sc.end, t));
       const opacity = clamp(Math.min(fadeIn, fadeOut), 0, 1);
 
       el.style.visibility = opacity > 0.005 ? 'visible' : 'hidden';
       el.style.opacity = opacity.toFixed(3);
-      const scale = lerp(0.985, 1, fadeIn);
-      el.style.transform = `scale(${scale.toFixed(4)})`;
+
+      // Camera punch-zoom on drops & beat cuts!
+      const dropZoom = 1 + audio.dropImpact * 0.032 + (i > 0 ? audio.punch * 0.008 : 0);
+      const enterScale = lerp(0.955, 1, fadeIn);
+      el.style.transform = `scale(${(enterScale * dropZoom).toFixed(4)})`;
 
       const localMs = Math.max(0, t - sc.start);
-      if (i === 0) renderScene1(localMs);
-      else if (i === 1) renderScene2(localMs);
-      else if (i === 2) renderScene3(localMs);
-      else if (i === 3) renderScene4(localMs);
-      else if (i === 4) renderScene5(localMs);
-      else if (i === 5) renderScene6(localMs);
+      if (i === 0) renderScene1(localMs, audio);
+      else if (i === 1) renderScene2(localMs, audio);
+      else if (i === 2) renderScene3(localMs, audio);
+      else if (i === 3) renderScene4(localMs, audio);
+      else if (i === 4) renderScene5(localMs, audio);
+      else if (i === 5) renderScene6(localMs, audio);
     }
 
-    // Update HUD + Controls
     const curScene = SCENES[activeIdx];
     hudChapter.textContent = curScene.code;
     hudChapterName.textContent = curScene.name[state.lang];
@@ -807,92 +942,57 @@
     if (!RENDER_MODE) {
       scrubber.value = String(Math.round(t));
       const sec = Math.floor(t / 1000);
-      dockTime.textContent = `00:${String(sec).padStart(2, '0')} / 00:50`;
+      dockTime.textContent = `00:${String(sec).padStart(2, '0')} / 00:48`;
       markerBtns.forEach((b, idx) => b.classList.toggle('active', idx === activeIdx));
-
-      if (state.playing && state.soundEnabled) {
-        triggerLiveAudioCues(t, activeIdx);
-      }
     }
   }
 
   // =========================================================================
-  // Optional Live Web Audio Synth SFX (Browser Playback)
+  // Real MP3 Audio Sync & Interactive Web Player Controls
   // =========================================================================
 
-  function ensureAudio() {
-    if (!state.audioCtx) {
-      const AC = window.AudioContext || window.webkitAudioContext;
-      if (AC) state.audioCtx = new AC();
+  function syncAudioToTime(ms, shouldPlay) {
+    if (RENDER_MODE || !bgmAudio) return;
+    bgmAudio.muted = !state.soundEnabled;
+    const targetSec = clamp(ms / 1000, 0, DURATION_MS / 1000);
+    if (Math.abs(bgmAudio.currentTime - targetSec) > 0.08) {
+      try { bgmAudio.currentTime = targetSec; } catch (_) {}
     }
-    if (state.audioCtx && state.audioCtx.state === 'suspended') {
-      state.audioCtx.resume();
-    }
-  }
-
-  function playTone(freq, dur, type = 'sine', vol = 0.08, slideTo = null) {
-    if (!state.audioCtx || !state.soundEnabled) return;
-    const now = state.audioCtx.currentTime;
-    const osc = state.audioCtx.createOscillator();
-    const gain = state.audioCtx.createGain();
-    osc.type = type;
-    osc.frequency.setValueAtTime(freq, now);
-    if (slideTo) osc.frequency.exponentialRampToValueAtTime(slideTo, now + dur);
-
-    gain.gain.setValueAtTime(0.0001, now);
-    gain.gain.linearRampToValueAtTime(vol, now + 0.02);
-    gain.gain.exponentialRampToValueAtTime(0.0001, now + dur);
-
-    osc.connect(gain);
-    gain.connect(state.audioCtx.destination);
-    osc.start(now);
-    osc.stop(now + dur + 0.02);
-  }
-
-  function triggerLiveAudioCues(t, sceneIdx) {
-    if (sceneIdx !== state.lastSceneIdx) {
-      state.lastSceneIdx = sceneIdx;
-      const rootNotes = [196, 261.6, 329.6, 392, 440, 523.25];
-      playTone(rootNotes[sceneIdx] || 261.6, 0.55, 'triangle', 0.07, (rootNotes[sceneIdx] || 261.6) * 1.5);
-    }
-
-    const cues = [
-      { id: 'implode', at: 5350, fn: () => playTone(120, 0.7, 'sawtooth', 0.06, 480) },
-      { id: 'switch',  at: 22600, fn: () => { playTone(523.25, 0.25, 'sine', 0.07); setTimeout(() => playTone(783.99, 0.35, 'sine', 0.07), 90); } },
-      { id: 'fanin',   at: 31200, fn: () => playTone(659.25, 0.4, 'triangle', 0.06, 880) },
-      { id: 'cta',     at: 43200, fn: () => { playTone(261.63, 0.9, 'sine', 0.06); playTone(392.0, 0.9, 'triangle', 0.05); playTone(523.25, 1.0, 'sine', 0.05); } },
-    ];
-
-    for (const c of cues) {
-      if (t >= c.at && t < c.at + 200 && !state.firedCues.has(c.id)) {
-        state.firedCues.add(c.id);
-        c.fn();
-      }
+    if (shouldPlay && state.soundEnabled) {
+      bgmAudio.play().catch(() => {
+        // Autoplay policy may block before first user click; seamlessly recovers on click
+      });
+    } else {
+      bgmAudio.pause();
     }
   }
-
-  // =========================================================================
-  // Playback Loop & Interactive Controls
-  // =========================================================================
 
   function setPlaying(next) {
     state.playing = next;
     iconPlay.style.display = next ? 'none' : 'block';
     iconPause.style.display = next ? 'block' : 'none';
     if (next) {
-      if (state.timeMs >= DURATION_MS - 30) {
-        state.timeMs = 0;
-        state.firedCues.clear();
-      }
+      if (state.timeMs >= DURATION_MS - 30) state.timeMs = 0;
       state.lastFrameTs = performance.now();
+      syncAudioToTime(state.timeMs, true);
+    } else {
+      syncAudioToTime(state.timeMs, false);
     }
   }
 
   function tick(now) {
     if (!RENDER_MODE && state.playing) {
-      const dt = Math.min(80, now - (state.lastFrameTs || now));
-      state.lastFrameTs = now;
-      const nextTime = state.timeMs + dt;
+      let nextTime;
+      if (bgmAudio && state.soundEnabled && !bgmAudio.paused && !bgmAudio.ended && bgmAudio.readyState >= 2) {
+        // Lock visual clock directly to hardware audio clock (zero drift!)
+        nextTime = bgmAudio.currentTime * 1000;
+        state.lastFrameTs = now;
+      } else {
+        const dt = Math.min(80, now - (state.lastFrameTs || now));
+        state.lastFrameTs = now;
+        nextTime = state.timeMs + dt;
+      }
+
       if (nextTime >= DURATION_MS) {
         renderAt(DURATION_MS);
         setPlaying(false);
@@ -900,56 +1000,55 @@
         renderAt(nextTime);
       }
     }
-    if (!RENDER_MODE) {
-      requestAnimationFrame(tick);
-    }
+    if (!RENDER_MODE) requestAnimationFrame(tick);
   }
 
   if (!RENDER_MODE) {
     btnPlay.addEventListener('click', () => setPlaying(!state.playing));
     btnRestart.addEventListener('click', () => {
-      state.firedCues.clear();
-      state.lastSceneIdx = -1;
       renderAt(0);
+      syncAudioToTime(0, true);
       setPlaying(true);
     });
 
     scrubber.addEventListener('input', (e) => {
-      state.firedCues.clear();
-      renderAt(Number(e.target.value));
+      const ms = Number(e.target.value);
+      renderAt(ms);
+      syncAudioToTime(ms, state.playing);
     });
 
     markerBtns.forEach((btn) => {
       btn.addEventListener('click', () => {
-        state.firedCues.clear();
-        state.lastSceneIdx = -1;
-        renderAt(Number(btn.dataset.jump));
+        const ms = Number(btn.dataset.jump);
+        renderAt(ms);
+        syncAudioToTime(ms, true);
         setPlaying(true);
       });
     });
 
-    langBtns.forEach((btn) => {
-      btn.addEventListener('click', () => applyLang(btn.dataset.langBtn));
-    });
-
-    ratioBtns.forEach((btn) => {
-      btn.addEventListener('click', () => applyRatio(btn.dataset.ratioBtn));
-    });
+    langBtns.forEach((btn) => btn.addEventListener('click', () => applyLang(btn.dataset.langBtn)));
+    ratioBtns.forEach((btn) => btn.addEventListener('click', () => applyRatio(btn.dataset.ratioBtn)));
 
     btnAudio.addEventListener('click', () => {
       state.soundEnabled = !state.soundEnabled;
-      if (state.soundEnabled) ensureAudio();
       btnAudio.classList.toggle('active', state.soundEnabled);
       btnAudio.querySelector('.audio-icon-on').style.display = state.soundEnabled ? 'block' : 'none';
       btnAudio.querySelector('.audio-icon-off').style.display = state.soundEnabled ? 'none' : 'block';
+      syncAudioToTime(state.timeMs, state.playing);
+    });
+
+    // Unlock browser autoplay audio cleanly on first click anywhere on stage
+    stageFrame.addEventListener('click', () => {
+      if (state.playing && state.soundEnabled && bgmAudio && bgmAudio.paused) {
+        syncAudioToTime(state.timeMs, true);
+      } else {
+        setPlaying(!state.playing);
+      }
     });
 
     btnFullscreen.addEventListener('click', () => {
-      if (!document.fullscreenElement) {
-        document.documentElement.requestFullscreen?.();
-      } else {
-        document.exitFullscreen?.();
-      }
+      if (!document.fullscreenElement) document.documentElement.requestFullscreen?.();
+      else document.exitFullscreen?.();
     });
 
     window.addEventListener('keydown', (e) => {
@@ -957,41 +1056,36 @@
         e.preventDefault();
         setPlaying(!state.playing);
       } else if (e.key === 'r' || e.key === 'R') {
-        state.firedCues.clear();
         renderAt(0);
+        syncAudioToTime(0, true);
         setPlaying(true);
       } else if (e.key === 'ArrowRight') {
-        renderAt(state.timeMs + 2000);
+        const ms = clamp(state.timeMs + BAR_MS, 0, DURATION_MS);
+        renderAt(ms);
+        syncAudioToTime(ms, state.playing);
       } else if (e.key === 'ArrowLeft') {
-        renderAt(state.timeMs - 2000);
+        const ms = clamp(state.timeMs - BAR_MS, 0, DURATION_MS);
+        renderAt(ms);
+        syncAudioToTime(ms, state.playing);
       }
     });
 
     window.addEventListener('resize', fitStageToViewport);
   }
 
-  // =========================================================================
-  // Expose Deterministic Control API for Headless Video Renderer
-  // =========================================================================
-
   window.__PROMO__ = {
     durationMs: DURATION_MS,
+    bpm: AUDIO_DATA.bpm,
+    sceneCuts: CUTS,
     seek(ms) {
       state.playing = false;
       renderAt(ms);
     },
-    setLang(lang) {
-      applyLang(lang);
-    },
-    setRatio(ratio) {
-      applyRatio(ratio);
-    },
-    getState() {
-      return { lang: state.lang, ratio: state.ratio, timeMs: state.timeMs };
-    },
+    setLang(lang) { applyLang(lang); },
+    setRatio(ratio) { applyRatio(ratio); },
+    getState() { return { lang: state.lang, ratio: state.ratio, timeMs: state.timeMs }; },
   };
 
-  // Initialize
   applyLang(state.lang);
   applyRatio(state.ratio);
   renderAt(0);

@@ -25,7 +25,7 @@
       'hero.subtitle':
         'Unify <strong>Claude Code</strong>, <strong>Codex</strong>, <strong>Pi</strong>, <strong>Gemini CLI</strong>, <strong>Antigravity CLI</strong>, and <strong>DeepSeek Harness</strong> into one event-driven Go microkernel — orchestrate seamlessly from <strong>Web Console</strong>, <strong>Terminal TUI</strong> (<code>axon attach</code>), and <strong>Feishu / Lark</strong>.',
       'hero.cta.start': 'Get Started',
-      'hero.cta.film': 'Watch 50s Film',
+      'hero.cta.film': 'Watch Launch Film',
       'hero.cta.github': 'GitHub Repo',
       'hero.cta.arch': 'Architecture',
 
@@ -165,7 +165,7 @@
       'hero.subtitle':
         '将 <strong>Claude Code</strong>、<strong>Codex</strong>、<strong>Pi</strong>、<strong>Gemini CLI</strong>、<strong>Antigravity CLI</strong> 与 <strong>DeepSeek Harness</strong> 统一进单一事件驱动的 Go 微内核 —— 从 <strong>Web 控制台</strong>、<strong>终端 TUI</strong>（<code>axon attach</code>）与 <strong>飞书 / Lark</strong> 无缝编排。',
       'hero.cta.start': '快速开始',
-      'hero.cta.film': '观看 50s 宣传片',
+      'hero.cta.film': '观看开源宣传片',
       'hero.cta.github': 'GitHub 仓库',
       'hero.cta.arch': '查看架构',
 

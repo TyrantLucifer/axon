@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Axon — Launch Film (50s)</title>
+  <title>Axon — Launch Film (48s · Beat-Synced)</title>
   <meta name="description" content="Watch the 50-second cinematic launch film for Axon — the open-source 24/7 Personal Super Agent Control Plane unifying 6 coding engines across Web, Terminal, and Feishu / Lark." />
   <meta name="theme-color" content="#060912" />
   <meta property="og:type" content="website" />
@@ -33,7 +33,7 @@
       <span class="topbar-divider"></span>
       <div class="topbar-title">
         <img src="favicon.svg" alt="" width="22" height="22" />
-        <span data-ui="filmTitle">Axon Launch Film · 50s</span>
+        <span data-ui="filmTitle">Axon Launch Film · 48s</span>
       </div>
     </div>
 
@@ -51,7 +51,7 @@
       </div>
 
       <!-- Audio Toggle -->
-      <button type="button" class="icon-pill" id="btn-audio" title="Toggle synthesized audio">
+      <button type="button" class="icon-pill active" id="btn-audio" title="Toggle music track">
         <svg class="audio-icon-on" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
           <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"></polygon>
           <path d="M15.54 8.46a5 5 0 0 1 0 7.07"></path>
@@ -62,7 +62,7 @@
           <line x1="23" y1="9" x2="17" y2="15"></line>
           <line x1="17" y1="9" x2="23" y2="15"></line>
         </svg>
-        <span data-ui="sound">SFX</span>
+        <span data-ui="sound">BGM</span>
       </button>
 
       <!-- Fullscreen -->
@@ -81,9 +81,10 @@
   <main class="viewport-shell" id="viewport-shell">
     <div class="stage-frame" id="stage-frame">
       <div class="stage" id="stage" data-ratio="16:9">
-        <!-- Deterministic Canvas Neural Backdrop -->
+        <!-- Deterministic Canvas Neural Backdrop + Beat Visualizer -->
         <canvas id="bg-canvas" width="1920" height="1080"></canvas>
         <div class="stage-vignette" aria-hidden="true"></div>
+        <div class="beat-flash" id="beat-flash" aria-hidden="true"></div>
 
         <!-- Subtle Cinema HUD (visible inside video frame) -->
         <div class="cinema-hud">
@@ -638,18 +639,18 @@
           </svg>
         </button>
 
-        <span class="dock-time mono" id="dock-time">00:00 / 00:50</span>
+        <span class="dock-time mono" id="dock-time">00:00 / 00:48</span>
       </div>
 
       <div class="dock-scrubber-wrap">
-        <input type="range" id="scrubber" class="scrubber" min="0" max="50000" step="10" value="0" aria-label="Timeline scrubber" />
+        <input type="range" id="scrubber" class="scrubber" min="0" max="48000" step="10" value="0" aria-label="Timeline scrubber" />
         <div class="scene-markers">
           <button type="button" class="marker-btn active" data-jump="0" data-ui="m1">1. Chaos</button>
-          <button type="button" class="marker-btn" data-jump="7000" data-ui="m2">2. 6 Engines</button>
-          <button type="button" class="marker-btn" data-jump="16000" data-ui="m3">3. /switch</button>
-          <button type="button" class="marker-btn" data-jump="26000" data-ui="m4">4. OneMemory</button>
-          <button type="button" class="marker-btn" data-jump="35000" data-ui="m5">5. NodeMesh</button>
-          <button type="button" class="marker-btn" data-jump="43000" data-ui="m6">6. Launch</button>
+          <button type="button" class="marker-btn" data-jump="7971" data-ui="m2">2. 6 Engines</button>
+          <button type="button" class="marker-btn" data-jump="15942" data-ui="m3">3. /switch</button>
+          <button type="button" class="marker-btn" data-jump="23914" data-ui="m4">4. OneMemory</button>
+          <button type="button" class="marker-btn" data-jump="31885" data-ui="m5">5. NodeMesh</button>
+          <button type="button" class="marker-btn" data-jump="39856" data-ui="m6">6. Launch</button>
         </div>
       </div>
 
@@ -660,6 +661,8 @@
     </div>
   </footer>
 
+  <audio id="bgm-audio" src="promo-bgm.mp3" preload="auto"></audio>
+  <script src="promo-beats.js"></script>
   <script src="promo.js"></script>
 </body>
 </html>
