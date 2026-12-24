@@ -86,6 +86,36 @@ body {
   border: none;
 }
 
+.promo-body.render-mode .unmute-pill {
+  display: none !important;
+}
+
+.unmute-pill {
+  position: absolute;
+  bottom: 24px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 25;
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  padding: 11px 22px;
+  border-radius: 999px;
+  border: 1px solid rgba(34, 211, 238, 0.7);
+  background: rgba(6, 12, 26, 0.9);
+  color: #f8fafc;
+  font-size: 14px;
+  font-weight: 700;
+  cursor: pointer;
+  box-shadow: 0 12px 36px rgba(0, 0, 0, 0.65), 0 0 28px rgba(34, 211, 238, 0.45);
+  backdrop-filter: blur(12px);
+}
+
+.unmute-pill:hover {
+  background: rgba(14, 28, 56, 0.96);
+  border-color: var(--cyan);
+}
+
 .promo-topbar {
   height: 56px;
   padding: 0 20px;

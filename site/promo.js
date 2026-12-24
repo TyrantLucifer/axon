@@ -162,6 +162,7 @@
       back: 'Back to Axon',
       filmTitle: 'Axon Launch Film · 48s',
       sound: 'BGM',
+      unmute: 'Tap for Beat-Synced Music',
       star: 'Star on GitHub',
       m1: '1. Chaos',
       m2: '2. 6 Engines',
@@ -174,6 +175,7 @@
       back: '返回 Axon 主页',
       filmTitle: 'Axon 开源宣传片 · 48s',
       sound: '卡点音乐',
+      unmute: '点击开启高燃卡点音乐',
       star: 'GitHub Star',
       m1: '1. 困局',
       m2: '2. 六引擎',
@@ -208,6 +210,7 @@
   const bgCtx = bgCanvas.getContext('2d');
   const beatFlash = document.getElementById('beat-flash');
   const bgmAudio = document.getElementById('bgm-audio');
+  const unmutePill = document.getElementById('unmute-pill');
 
   const hudChapter = document.getElementById('hud-chapter');
   const hudChapterName = document.getElementById('hud-chapter-name');
@@ -959,11 +962,18 @@
       try { bgmAudio.currentTime = targetSec; } catch (_) {}
     }
     if (shouldPlay && state.soundEnabled) {
-      bgmAudio.play().catch(() => {
-        // Autoplay policy may block before first user click; seamlessly recovers on click
-      });
+      const p = bgmAudio.play();
+      if (p && typeof p.then === 'function') {
+        p.then(() => {
+          if (unmutePill) unmutePill.style.display = 'none';
+        }).catch(() => {
+          // Autoplay policy blocked before first user tap — show clear 1-tap unlock button!
+          if (unmutePill) unmutePill.style.display = 'inline-flex';
+        });
+      }
     } else {
       bgmAudio.pause();
+      if (unmutePill && !state.soundEnabled) unmutePill.style.display = 'none';
     }
   }
 
@@ -1036,6 +1046,20 @@
       btnAudio.querySelector('.audio-icon-off').style.display = state.soundEnabled ? 'none' : 'block';
       syncAudioToTime(state.timeMs, state.playing);
     });
+
+    if (unmutePill) {
+      unmutePill.addEventListener('click', (e) => {
+        e.stopPropagation();
+        state.soundEnabled = true;
+        btnAudio.classList.add('active');
+        btnAudio.querySelector('.audio-icon-on').style.display = 'block';
+        btnAudio.querySelector('.audio-icon-off').style.display = 'none';
+        unmutePill.style.display = 'none';
+        renderAt(0);
+        syncAudioToTime(0, true);
+        setPlaying(true);
+      });
+    }
 
     // Unlock browser autoplay audio cleanly on first click anywhere on stage
     stageFrame.addEventListener('click', () => {
