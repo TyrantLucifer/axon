@@ -1270,11 +1270,14 @@ func isACPExecutorFailureBanner(text string) bool {
 	}
 	lower := strings.ToLower(trimmed)
 	lower = strings.TrimPrefix(lower, "⚠")
+	lower = strings.TrimPrefix(lower, "\ufe0f")
 	lower = strings.TrimSpace(lower)
 	if !strings.HasPrefix(lower, "failed to construct executor:") {
 		return false
 	}
-	return strings.Contains(lower, "unknown model key") || strings.Contains(lower, "model not found")
+	return strings.Contains(lower, "unknown model key") ||
+		strings.Contains(lower, "model not found") ||
+		strings.Contains(lower, "model not specified")
 }
 
 func couldBeACPExecutorFailurePrefix(text string) bool {
@@ -1291,7 +1294,9 @@ func couldBeACPExecutorFailurePrefix(text string) bool {
 		return true
 	}
 	if strings.HasPrefix(lower, warnPrefix) {
-		lower = strings.TrimLeft(strings.TrimPrefix(lower, warnPrefix), " \t")
+		lower = strings.TrimPrefix(lower, warnPrefix)
+		lower = strings.TrimPrefix(lower, "\ufe0f")
+		lower = strings.TrimLeft(lower, " \t")
 		if lower == "" {
 			return true
 		}

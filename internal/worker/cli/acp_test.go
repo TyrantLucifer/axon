@@ -2276,3 +2276,285 @@ for line in sys.stdin:
 		t.Fatalf("expected turn 4 after quarantine to run on a fresh PID, got %q vs %q", d3, d4)
 	}
 }
+
+func TestIsACPExecutorFailureBanner(t *testing.T) {
+	cases := []struct {
+		name string
+		text string
+		want bool
+	}{
+		{
+			name: "plan_model_not_specified_banner",
+			text: "\n⚠ failed to construct executor: plan model not specified; you must specify a valid model\n",
+			want: true,
+		},
+		{
+			name: "plan_model_not_specified_emoji_vs16",
+			text: "⚠️ failed to construct executor: plan model not specified; you must specify a valid model",
+			want: true,
+		},
+		{
+			name: "unknown_model_key_banner",
+			text: "\n⚠ failed to construct executor: unknown model key MODEL_PLACEHOLDER_M532: model not found\n",
+			want: true,
+		},
+		{
+			name: "bare_model_not_found",
+			text: "failed to construct executor: model not found",
+			want: true,
+		},
+		{
+			name: "prose_quoting_plan_model_error",
+			text: "The log says failed to construct executor: plan model not specified; you must specify a valid model",
+			want: false,
+		},
+		{
+			name: "unrelated_executor_error",
+			text: "⚠ failed to construct executor: context canceled",
+			want: false,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := isACPExecutorFailureBanner(tc.text); got != tc.want {
+				t.Fatalf("isACPExecutorFailureBanner(%q) = %v, want %v", tc.text, got, tc.want)
+			}
+			if tc.want && !couldBeACPExecutorFailurePrefix(tc.text) {
+				t.Fatalf("couldBeACPExecutorFailurePrefix(%q) = false, want true", tc.text)
+			}
+		})
+	}
+	if !couldBeACPExecutorFailurePrefix("⚠️") {
+		t.Fatalf("couldBeACPExecutorFailurePrefix should buffer warning emoji with variation selector")
+	}
+}
+
+func TestACPDedicatedRecoversFromPlanModelNotSpecified(t *testing.T) {
+	// Simulates a dedicated ACP server (SharedDaemon=false, e.g. agy acp) whose first N
+	// processes fail FetchAvailableModels (empty availableModels, currentModelId="") and
+	// return "plan model not specified; you must specify a valid model" as normal text
+	// with stopReason="end_turn" on session/prompt.
+	script := `#!/usr/bin/env python3
+import fcntl, json, os, sys
+
+state_file = os.environ["MOCK_STATE_FILE"]
+poison_count = int(os.environ.get("MOCK_POISON_COUNT", "1"))
+
+with open(state_file, "a+") as f:
+    fcntl.flock(f, fcntl.LOCK_EX)
+    f.seek(0)
+    raw = f.read().strip()
+    spawn_num = (int(raw) if raw else 0) + 1
+    f.seek(0)
+    f.truncate()
+    f.write(str(spawn_num))
+    f.flush()
+
+poisoned = spawn_num <= poison_count
+pid = os.getpid()
+models_by_sid = {}
+
+def send(obj):
+    sys.stdout.write(json.dumps(obj) + "\n")
+    sys.stdout.flush()
+
+for line in sys.stdin:
+    line = line.strip()
+    if not line:
+        continue
+    msg = json.loads(line)
+    m = msg.get("method", "")
+    rid = msg.get("id")
+    params = msg.get("params") or {}
+    if m == "initialize":
+        send({
+            "jsonrpc": "2.0", "id": rid,
+            "result": {
+                "protocolVersion": 1,
+                "agentCapabilities": {
+                    "loadSession": True,
+                    "sessionCapabilities": {"resume": {}, "close": {}}
+                }
+            }
+        })
+    elif m in ("session/new", "session/resume", "session/load"):
+        sid = params.get("sessionId") or f"plan-sid-{spawn_num}"
+        if poisoned:
+            models_by_sid[sid] = ""
+            send({
+                "jsonrpc": "2.0", "id": rid,
+                "result": {
+                    "sessionId": sid,
+                    "models": {"currentModelId": "", "availableModels": []}
+                }
+            })
+        else:
+            models_by_sid[sid] = ""
+            send({
+                "jsonrpc": "2.0", "id": rid,
+                "result": {
+                    "sessionId": sid,
+                    "models": {
+                        "currentModelId": "",
+                        "availableModels": [
+                            {"modelId": "gemini-2.5-pro", "name": "Gemini 2.5 Pro"}
+                        ]
+                    }
+                }
+            })
+    elif m == "session/set_model":
+        sid = params.get("sessionId", "")
+        mid = params.get("modelId", "")
+        if poisoned or mid != "gemini-2.5-pro":
+            send({
+                "jsonrpc": "2.0", "id": rid,
+                "error": {"code": -32602, "message": f"Unknown model ID: {mid}"}
+            })
+        else:
+            models_by_sid[sid] = mid
+            send({"jsonrpc": "2.0", "id": rid, "result": {}})
+    elif m == "session/close":
+        send({"jsonrpc": "2.0", "id": rid, "result": {}})
+    elif m == "session/prompt":
+        sid = params.get("sessionId", "")
+        text = "".join(b.get("text", "") for b in params.get("prompt", []) if b.get("type") == "text")
+        if "EXPLAIN_PLAN_MODEL" in text:
+            send({
+                "jsonrpc": "2.0", "method": "session/update",
+                "params": {
+                    "sessionId": sid,
+                    "update": {
+                        "sessionUpdate": "agent_message_chunk",
+                        "content": {"type": "text", "text": "排查结果：日志出现 failed to construct executor: plan model not specified; you must specify a valid model"}
+                    }
+                }
+            })
+        elif poisoned or models_by_sid.get(sid, "") == "":
+            send({
+                "jsonrpc": "2.0", "method": "session/update",
+                "params": {
+                    "sessionId": sid,
+                    "update": {
+                        "sessionUpdate": "agent_message_chunk",
+                        "content": {"type": "text", "text": "\n⚠ failed to construct executor: plan model not specified; you must specify a valid model\n"}
+                    }
+                }
+            })
+        else:
+            send({
+                "jsonrpc": "2.0", "method": "session/update",
+                "params": {
+                    "sessionId": sid,
+                    "update": {
+                        "sessionUpdate": "agent_message_chunk",
+                        "content": {"type": "text", "text": f"ok spawn={spawn_num} pid={pid} sid={sid} model={models_by_sid.get(sid,'')}"}
+                    }
+                }
+            })
+        send({"jsonrpc": "2.0", "id": rid, "result": {"stopReason": "end_turn"}})
+`
+	dir := t.TempDir()
+	pyFile := filepath.Join(dir, "mock_acp_plan_model.py")
+	if err := os.WriteFile(pyFile, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	drv := &dedicatedIdleACPTestDriver{scriptPath: pyFile, idleTimeout: time.Hour}
+
+	// Case 1: Dedicated process #1 has unhydrated catalog -> returns "plan model not specified"
+	// on a brand-new session with empty requested model. Axon MUST close process #1, spawn
+	// fresh process #2, bind valid advertised model via session/set_model, and recover cleanly.
+	t.Run("recovers_on_fresh_dedicated_process", func(t *testing.T) {
+		stateFile := filepath.Join(dir, "state_1.txt")
+		h := newACPHandle(drv, nil, worker.StartWorkerReq{
+			SessionID: "sess_plan_1",
+			ExtraEnv:  []string{"MOCK_STATE_FILE=" + stateFile, "MOCK_POISON_COUNT=1"},
+		})
+		h.resumeDelay = 0
+		h.rebuildDelay = 5 * time.Millisecond
+		defer func() { _ = h.Close() }()
+
+		if err := h.Prompt(context.Background(), worker.PromptInput{Text: "hello"}); err != nil {
+			t.Fatalf("Prompt failed: %v", err)
+		}
+		deltas, notices, outcome := collectACPTurn(t, h, 5*time.Second)
+		if outcome != "completed" {
+			t.Fatalf("expected completed after retry, got %q (deltas=%q notices=%v)", outcome, deltas, notices)
+		}
+		if !strings.Contains(deltas, "spawn=2") || !strings.Contains(deltas, "sid=plan-sid-1") || !strings.Contains(deltas, "model=gemini-2.5-pro") {
+			t.Fatalf("expected recovery on spawn=2 with bound model, got %q", deltas)
+		}
+		if strings.Contains(deltas, "plan model not specified") {
+			t.Fatalf("must suppress failed attempt banner on successful recovery, got %q", deltas)
+		}
+		if !strings.Contains(strings.Join(notices, "\n"), "自动重新建立会话并重试") {
+			t.Fatalf("expected auto-retry notice, got %v", notices)
+		}
+	})
+
+	// Case 2: Persistent catalog failure on both process #1 and #2 -> Turn 1 MUST fail cleanly
+	// (outcome="failed", never "completed") after 2 attempts AND close poisoned process #2 so
+	// Turn 2 spawns fresh process #3 and recovers.
+	t.Run("persistent_failure_reports_failed_and_evicts_dedicated_process", func(t *testing.T) {
+		stateFile := filepath.Join(dir, "state_2.txt")
+		h := newACPHandle(drv, nil, worker.StartWorkerReq{
+			SessionID: "sess_plan_2",
+			ExtraEnv:  []string{"MOCK_STATE_FILE=" + stateFile, "MOCK_POISON_COUNT=2"},
+		})
+		h.resumeDelay = 0
+		h.rebuildDelay = 5 * time.Millisecond
+		defer func() { _ = h.Close() }()
+
+		if err := h.Prompt(context.Background(), worker.PromptInput{Text: "first"}); err != nil {
+			t.Fatalf("Prompt 1 failed: %v", err)
+		}
+		deltas1, _, outcome1 := collectACPTurn(t, h, 5*time.Second)
+		if outcome1 != "failed" {
+			t.Fatalf("expected outcome=failed when both attempts hit plan model not specified, got %q (deltas=%q)", outcome1, deltas1)
+		}
+		if !strings.Contains(deltas1, "plan model not specified") {
+			t.Fatalf("expected diagnostic error banner on terminal failure, got %q", deltas1)
+		}
+		h.mu.Lock()
+		connAfterFail := h.conn
+		h.mu.Unlock()
+		if connAfterFail != nil {
+			t.Fatalf("expected poisoned dedicated conn to be detached and closed after failed turn")
+		}
+
+		// Turn 2: spawn=3 is healthy (MOCK_POISON_COUNT=2). Even if process #3 starts with
+		// currentModelId="", Axon must recover cleanly on fresh process #3 (or retry with set_model).
+		if err := h.Prompt(context.Background(), worker.PromptInput{Text: "continue"}); err != nil {
+			t.Fatalf("Prompt 2 failed: %v", err)
+		}
+		deltas2, _, outcome2 := collectACPTurn(t, h, 5*time.Second)
+		if outcome2 != "completed" || !strings.Contains(deltas2, "model=gemini-2.5-pro") {
+			t.Fatalf("expected Turn 2 to recover cleanly with bound model, got outcome=%q deltas=%q", outcome2, deltas2)
+		}
+	})
+
+	// Case 3: Legitimate explanation quoting the error must stream verbatim without retry.
+	t.Run("prose_quoting_error_does_not_retry", func(t *testing.T) {
+		stateFile := filepath.Join(dir, "state_3.txt")
+		h := newACPHandle(drv, nil, worker.StartWorkerReq{
+			SessionID: "sess_plan_3",
+			ExtraEnv:  []string{"MOCK_STATE_FILE=" + stateFile, "MOCK_POISON_COUNT=0"},
+		})
+		h.resumeDelay = 0
+		h.rebuildDelay = 5 * time.Millisecond
+		defer func() { _ = h.Close() }()
+
+		if err := h.Prompt(context.Background(), worker.PromptInput{Text: "EXPLAIN_PLAN_MODEL"}); err != nil {
+			t.Fatalf("Prompt failed: %v", err)
+		}
+		deltas, notices, outcome := collectACPTurn(t, h, 5*time.Second)
+		if outcome != "completed" {
+			t.Fatalf("expected completed for prose reply, got %q", outcome)
+		}
+		if !strings.Contains(deltas, "plan model not specified") {
+			t.Fatalf("expected prose reply verbatim, got %q", deltas)
+		}
+		if strings.Contains(strings.Join(notices, "\n"), "自动重新建立会话并重试") {
+			t.Fatalf("must NOT retry prose reply quoting error, notices=%v", notices)
+		}
+	})
+}

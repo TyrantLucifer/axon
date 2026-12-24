@@ -2,6 +2,10 @@
 
 All notable changes to **Axon** are documented in this file.
 
+## [v0.1.2] - 2026-12-24
+
+- Fix ACP executor failure self-healing to recognize `plan model not specified` (including `⚠️` emoji variant) when an ACP server starts with an unhydrated model catalog, evicting/rebuilding the poisoned process and retrying cleanly instead of misreporting `completed`.
+
 ## [v0.1.1] - 2026-12-24
 
 - Switch public npm package scope to `@tyrantlucifer/axon-cli` across CLI self-upgrade (`axon upgrade`), installer, release workflow, docs, and GitHub Pages showcase.
