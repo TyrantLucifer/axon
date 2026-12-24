@@ -17,17 +17,17 @@ curl -fsSL https://raw.githubusercontent.com/TyrantLucifer/axon/main/scripts/ins
 ```
 
 What the installer automatically handles:
-1. Detects OS/architecture and downloads prebuilt `axon` + `axond` binaries (with embedded Web UI) from [GitHub Releases](https://github.com/TyrantLucifer/axon/releases) (falling back to `axon-cli` on npm if needed);
+1. Detects OS/architecture and downloads prebuilt `axon` + `axond` binaries (with embedded Web UI) from [GitHub Releases](https://github.com/TyrantLucifer/axon/releases) (falling back to `@tyrantlucifer/axon-cli` on npm if needed);
 2. Adds `~/.local/bin` to `~/.bashrc` / `~/.zshrc` / `~/.profile` idempotently;
 3. Initializes `~/.axon/config.json` (`0600`, preserving existing settings & secrets on re-runs);
 4. Starts `axond` via `systemd --user` on Linux (or a managed detached background daemon on macOS/Docker);
 5. Verifies `/healthz` and scans locally installed Coding Agent CLIs (`claude`, `codex`, `pi`, `gemini`, `agy`, `dsh`);
 6. Optionally launches the **30-second Official Feishu / Lark Bot QR Setup Wizard**.
 
-### Option B: npm (`axon-cli`)
+### Option B: npm (`@tyrantlucifer/axon-cli`)
 
 ```bash
-npm install -g axon-cli
+npm install -g @tyrantlucifer/axon-cli
 axond &
 axon status
 ```
@@ -152,7 +152,7 @@ bash scripts/verify_install_docker.sh
 ## 5. Upgrades & Uninstall
 
 ```bash
-# Upgrade CLI via npm (axon-cli)
+# Upgrade CLI via npm (@tyrantlucifer/axon-cli)
 axon upgrade
 
 # Check daemon upgrade/health status

@@ -8,7 +8,7 @@
 
 [![License](https://img.shields.io/badge/License-Apache_2.0-22d3ee.svg?style=flat-square)](LICENSE)
 [![Go Version](https://img.shields.io/badge/Go-1.23+-00ADD8?style=flat-square&logo=go&logoColor=white)](go.mod)
-[![npm](https://img.shields.io/badge/npm-axon--cli-CB3837?style=flat-square&logo=npm&logoColor=white)](npm/package.json)
+[![npm](https://img.shields.io/badge/npm-@tyrantlucifer/axon--cli-CB3837?style=flat-square&logo=npm&logoColor=white)](npm/package.json)
 [![Showcase](https://img.shields.io/badge/产品主页-GitHub_Pages-818cf8?style=flat-square&logo=github)](https://tyrantlucifer.github.io/axon/)
 
 **[🌐 交互式产品主页](https://tyrantlucifer.github.io/axon/)** · **[🇺🇸 English README](README.md)** · **[📦 一键部署指南](docs/install.md)** · **[🏗️ 架构设计 RFC](docs/architecture_rfc.md)**
@@ -43,10 +43,10 @@
 curl -fsSL https://raw.githubusercontent.com/TyrantLucifer/axon/main/scripts/install.sh | bash
 ```
 
-### 方式二：通过 npm 安装 (`axon-cli`)
+### 方式二：通过 npm 安装 (`@tyrantlucifer/axon-cli`)
 
 ```bash
-npm install -g axon-cli
+npm install -g @tyrantlucifer/axon-cli
 axond &
 axon status
 ```

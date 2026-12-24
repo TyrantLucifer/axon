@@ -8,7 +8,7 @@
 
 [![License](https://img.shields.io/badge/License-Apache_2.0-22d3ee.svg?style=flat-square)](LICENSE)
 [![Go Version](https://img.shields.io/badge/Go-1.23+-00ADD8?style=flat-square&logo=go&logoColor=white)](go.mod)
-[![npm](https://img.shields.io/badge/npm-axon--cli-CB3837?style=flat-square&logo=npm&logoColor=white)](npm/package.json)
+[![npm](https://img.shields.io/badge/npm-@tyrantlucifer/axon--cli-CB3837?style=flat-square&logo=npm&logoColor=white)](npm/package.json)
 [![Showcase](https://img.shields.io/badge/Live_Showcase-GitHub_Pages-818cf8?style=flat-square&logo=github)](https://tyrantlucifer.github.io/axon/)
 
 **[🌐 Project Showcase](https://tyrantlucifer.github.io/axon/)** · **[🇨🇳 中文文档](README_ZH.md)** · **[📦 Installation Guide](docs/install.md)** · **[🏗️ Architecture RFC](docs/architecture_rfc.md)**
@@ -43,10 +43,10 @@ No Go or Node.js required — downloads prebuilt `axon` + `axond` binaries (with
 curl -fsSL https://raw.githubusercontent.com/TyrantLucifer/axon/main/scripts/install.sh | bash
 ```
 
-### Option 2: npm (`axon-cli`)
+### Option 2: npm (`@tyrantlucifer/axon-cli`)
 
 ```bash
-npm install -g axon-cli
+npm install -g @tyrantlucifer/axon-cli
 axond &
 axon status
 ```

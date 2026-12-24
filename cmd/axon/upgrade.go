@@ -21,7 +21,7 @@ import (
 )
 
 const (
-	defaultAxonCLIPackage  = "axon-cli@latest"
+	defaultAxonCLIPackage  = "@tyrantlucifer/axon-cli@latest"
 	defaultAxonNPMRegistry = ""
 )
 
@@ -45,7 +45,7 @@ func buildNpmUpgradeArgs(pkgSpec, registry string) []string {
 	return args
 }
 
-// runUpgrade upgrades the local `axon` CLI binary via npm (`axon-cli@latest`)
+// runUpgrade upgrades the local `axon` CLI binary via npm (`@tyrantlucifer/axon-cli@latest`)
 // or a local/RSI build (`--binary <path>`), and seamlessly restarts a running `node_agent` daemon.
 func runUpgrade(args []string) {
 	fs := flag.NewFlagSet("upgrade", flag.ExitOnError)

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Build Web UI + cross-compile axon & axond (darwin/arm64, linux/amd64, linux/arm64),
-# stage, smoke-test, and optionally publish `axon-cli` to npm.
+# stage, smoke-test, and optionally publish `@tyrantlucifer/axon-cli` to npm.
 #
 # Auth (in --publish mode):
 #   - NPM_TOKEN environment variable, OR

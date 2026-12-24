@@ -291,7 +291,7 @@
      ------------------------------------------------------------------------ */
   const INSTALL_COMMANDS = {
     curl: 'curl -fsSL https://raw.githubusercontent.com/TyrantLucifer/axon/main/scripts/install.sh | bash',
-    npm: 'npm i -g axon-cli && axond &',
+    npm: 'npm i -g @tyrantlucifer/axon-cli && axond &',
     docker: 'docker run -d -p 7788:7788 -v axon-data:/home/axon/.axon ghcr.io/tyrantlucifer/axon:latest',
     source: 'git clone https://github.com/TyrantLucifer/axon.git && cd axon && make build-all',
   };

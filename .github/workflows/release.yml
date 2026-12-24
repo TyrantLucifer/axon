@@ -16,7 +16,7 @@ permissions:
 
 jobs:
   release-artifacts:
-    name: Build Binaries, GitHub Release & npm (axon-cli)
+    name: Build Binaries, GitHub Release & npm (@tyrantlucifer/axon-cli)
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -85,7 +85,7 @@ jobs:
             dist/releases/*.tar.gz
             dist/releases/checksums.txt
 
-      - name: Pack & publish axon-cli to npm (when NPM_TOKEN secret is set)
+      - name: Pack & publish @tyrantlucifer/axon-cli to npm (when NPM_TOKEN secret is set)
         env:
           AXON_VERSION: ${{ steps.ver.outputs.version }}
           NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
@@ -94,7 +94,7 @@ jobs:
             ./scripts/release-npm.sh --publish
           else
             ./scripts/release-npm.sh --pack
-            echo "NPM_TOKEN not configured; packed axon-cli tarball without publishing."
+            echo "NPM_TOKEN not configured; packed @tyrantlucifer/axon-cli tarball without publishing."
           fi
 
   docker:

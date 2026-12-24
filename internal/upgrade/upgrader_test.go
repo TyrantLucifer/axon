@@ -1500,7 +1500,6 @@ func TestManagerCoalesceRecoversWhenHelperJustAbortedByTimeout(t *testing.T) {
 	targetFile := filepath.Join(dataDir, "upgrade_target.json")
 	abortedMarker := filepath.Join(tmp, "aborted-marker")
 	releaseSecond := filepath.Join(tmp, "release-second")
-	t.Cleanup(func() { _ = os.WriteFile(releaseSecond, []byte("1"), 0o600) })
 
 	// Helper #1 mimics ApplyUpgrade's atomic timeout abort: removes targetFile, writes PhaseIdle+DrainTimedOut
 	// to statusFile, signals abortedMarker, lingers 150ms before exiting 75 (reproducing the reap window).
@@ -1538,6 +1537,19 @@ exit 0
 		RunningSessionsFn: func() int { return 1 },
 	})
 	t.Cleanup(mgr.Close)
+	// Release helper #2 BEFORE mgr.Close and t.TempDir() RemoveAll (LIFO order) so no background
+	// shell process races with TempDir cleanup.
+	t.Cleanup(func() {
+		_ = os.WriteFile(releaseSecond, []byte("1"), 0o600)
+		deadline := time.Now().Add(2 * time.Second)
+		for time.Now().Before(deadline) {
+			if mgr.Status().Phase != PhaseDraining {
+				break
+			}
+			time.Sleep(15 * time.Millisecond)
+		}
+		time.Sleep(30 * time.Millisecond)
+	})
 
 	if _, err := mgr.TriggerSelfUpgrade(UpgradeRequest{TargetBinary: v25Bin, TargetVersion: "1.0.25"}); err != nil {
 		t.Fatalf("TriggerSelfUpgrade v1.0.25 failed: %v", err)

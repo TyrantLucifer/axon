@@ -2,6 +2,11 @@
 
 All notable changes to **Axon** are documented in this file.
 
+## [v0.1.1] - 2026-12-24
+
+- Switch public npm package scope to `@tyrantlucifer/axon-cli` across CLI self-upgrade (`axon upgrade`), installer, release workflow, docs, and GitHub Pages showcase.
+- Fix deterministic test teardown race in `internal/upgrade` (`TestManagerCoalesceRecoversWhenHelperJustAbortedByTimeout`).
+
 ## [v0.1.0] - 2026-12-24
 
 Initial open-source release of **Axon** under the Apache License 2.0.

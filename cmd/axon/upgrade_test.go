@@ -8,16 +8,16 @@ import (
 func TestBuildNpmUpgradeArgs(t *testing.T) {
 	got := buildNpmUpgradeArgs(defaultAxonCLIPackage, defaultAxonNPMRegistry)
 	want := []string{
-		"i", "-g", "axon-cli@latest",
+		"i", "-g", "@tyrantlucifer/axon-cli@latest",
 		"--prefer-online", "--force",
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("buildNpmUpgradeArgs default = %v, want %v", got, want)
 	}
 
-	gotWithReg := buildNpmUpgradeArgs("  axon-cli@0.1.0  ", "https://registry.npmjs.org")
+	gotWithReg := buildNpmUpgradeArgs("  @tyrantlucifer/axon-cli@0.1.1  ", "https://registry.npmjs.org")
 	wantWithReg := []string{
-		"i", "-g", "axon-cli@0.1.0",
+		"i", "-g", "@tyrantlucifer/axon-cli@0.1.1",
 		"--prefer-online", "--force",
 		"--registry=https://registry.npmjs.org",
 	}

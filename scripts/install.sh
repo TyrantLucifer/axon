@@ -3,7 +3,7 @@
 #
 # Full-lifecycle zero-dependency deployment for Axon (axond + axon + embedded Web UI):
 #   1. Installs prebuilt Go binaries directly from GitHub Releases (NO Node.js or Go required!),
-#      or via npm (`axon-cli`), local directory, tarball, or source build.
+#      or via npm (`@tyrantlucifer/axon-cli`), local directory, tarball, or source build.
 #   2. Initializes ~/.axon/config.json idempotently (preserves existing user secrets/settings).
 #   3. Configures PATH and starts axond (systemd user service or detached background daemon for Docker/headless).
 #   4. Verifies /healthz & CLI readiness and scans installed Coding Agent CLIs (claude/codex/pi/gemini/agy/dsh).
@@ -19,7 +19,7 @@ set -euo pipefail
 # ============================================================================
 AXON_VERSION="${AXON_VERSION:-latest}"
 AXON_GITHUB_REPO="${AXON_GITHUB_REPO:-TyrantLucifer/axon}"
-AXON_NPM_PACKAGE="${AXON_NPM_PACKAGE:-axon-cli}"
+AXON_NPM_PACKAGE="${AXON_NPM_PACKAGE:-@tyrantlucifer/axon-cli}"
 AXON_NPM_REGISTRY="${AXON_NPM_REGISTRY:-https://registry.npmjs.org}"
 AXON_INSTALL_METHOD="${AXON_INSTALL_METHOD:-auto}" # auto | github-release | npm-bin | npm | local | tarball | source
 AXON_FROM_LOCAL="${AXON_FROM_LOCAL:-}"

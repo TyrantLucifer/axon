@@ -1,6 +1,6 @@
 {
-  "name": "axon-cli",
-  "version": "0.1.0",
+  "name": "@tyrantlucifer/axon-cli",
+  "version": "0.1.1",
   "description": "Axon Personal Super Agent Control Plane — CLI & Daemon (macOS & Linux)",
   "license": "Apache-2.0",
   "homepage": "https://tyrantlucifer.github.io/axon/",
