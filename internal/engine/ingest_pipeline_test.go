@@ -640,7 +640,7 @@ func TestSwitchWorkerAndManagedWorkdirPreventDuplicateExternalImports(t *testing
 	_ = os.MkdirAll(managedWorktree, 0o755)
 	piManagedPath := filepath.Join(piDir, "2026-12-25T10-10-00-000Z_pi-in-worktree.jsonl")
 	_ = os.WriteFile(piManagedPath, []byte(strings.Join([]string{
-		`{"type":"session","timestamp":"2026-12-25T10:10:00Z","cwd":"`+managedWorktree+`"}`,
+		`{"type":"session","timestamp":"2026-12-25T10:10:00Z","cwd":"` + managedWorktree + `"}`,
 		`{"type":"message","timestamp":"2026-12-25T10:10:01Z","message":{"role":"user","content":"子任务审查"}}`,
 		`{"type":"message","timestamp":"2026-12-25T10:10:02Z","message":{"role":"assistant","content":"完成"}}`,
 	}, "\n")+"\n"), 0o644)
@@ -792,5 +792,5 @@ func (h *staticNativeMockHandle) Cancel(context.Context) error                  
 func (h *staticNativeMockHandle) RespondApproval(context.Context, string, core.ApprovalDecision) error {
 	return nil
 }
-func (h *staticNativeMockHandle) Close() error                                     { return nil }
-func (h *staticNativeMockHandle) NativeSessionID() string                          { return h.nativeID }
+func (h *staticNativeMockHandle) Close() error            { return nil }
+func (h *staticNativeMockHandle) NativeSessionID() string { return h.nativeID }
