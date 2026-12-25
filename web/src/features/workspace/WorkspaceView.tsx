@@ -518,7 +518,11 @@ export function WorkspaceView({
       if (list.length === 0) {
         if (current) setSelectedSessionId("");
       } else if (!current || !list.some((s) => s.id === current)) {
-        const preferred = list.find((s) => !s.is_super && s.status !== "archived") || list.find((s) => !s.is_super) || list[0];
+        const preferred =
+          list.find((s) => !s.is_super && !s.parent_session_id && s.status !== "archived") ||
+          list.find((s) => !s.is_super && s.status !== "archived") ||
+          list.find((s) => !s.is_super) ||
+          list[0];
         setSelectedSessionId(preferred.id);
       }
     } catch (err) {

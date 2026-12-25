@@ -1101,8 +1101,8 @@ func (s *Store) CountSessions(ctx context.Context) (int, error) {
 }
 
 // ListSessionsWindow returns the latest `limit` sessions by updated_at DESC plus any pinned,
-// running, super, or explicitly requested session ID so compact sidebar loads never drop
-// active/pinned/selected sessions.
+// running, super, explicitly requested session ID, and ancestor parent sessions of those rows
+// so compact sidebar loads never drop active/pinned/selected sessions or orphan visible children.
 func (s *Store) ListSessionsWindow(ctx context.Context, limit int, includeID string) ([]core.Session, int, error) {
 	total, err := s.CountSessions(ctx)
 	if err != nil {
@@ -1113,14 +1113,23 @@ func (s *Store) ListSessionsWindow(ctx context.Context, limit int, includeID str
 		return all, total, err
 	}
 	q := `
-SELECT ` + sessionSelectColumns + ` FROM sessions
-WHERE id IN (
+WITH RECURSIVE seed(id) AS (
 	SELECT id FROM (SELECT id FROM sessions ORDER BY updated_at DESC LIMIT ?)
 	UNION
 	SELECT id FROM sessions WHERE status = 'running' OR pinned = 1 OR is_super = 1
 	UNION
 	SELECT id FROM sessions WHERE id = ?
+),
+with_ancestors(id) AS (
+	SELECT id FROM seed
+	UNION
+	SELECT s.parent_session_id
+	FROM sessions s
+	JOIN with_ancestors a ON s.id = a.id
+	WHERE s.parent_session_id <> ''
 )
+SELECT ` + sessionSelectColumns + ` FROM sessions
+WHERE id IN (SELECT id FROM with_ancestors)
 ORDER BY updated_at DESC`
 	rows, err := s.rdb().QueryContext(ctx, q, limit, includeID)
 	if err != nil {

@@ -1,7 +1,12 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
-import { filterSessions, getSessionCategoryMeta } from "../src/features/workspace/sessionFilters.ts";
+import {
+  buildSessionHierarchy,
+  filterSessions,
+  getAncestorChain,
+  getSessionCategoryMeta,
+} from "../src/features/workspace/sessionFilters.ts";
 
 const sessions = [
   { id: "new", category: "coding", tags: ["SDK", "UI"] },
@@ -83,4 +88,127 @@ test("category strip wraps cleanly without scrolling or fading override", () => 
   const rules = css.match(/\.ax-cat-strip\s*\{[^}]+\}/g).join("\n");
   assert.match(rules, /flex-wrap:\s*wrap/);
   assert.doesNotMatch(rules, /mask-image|overflow-x/);
+});
+
+test("buildSessionHierarchy separates parent and child sessions and collapses children by default", () => {
+  const treeSessions = [
+    { id: "p1", title: "主会话 1", category: "coding", status: "idle" },
+    { id: "c1", parent_session_id: "p1", title: "子会话 1", category: "delegation", status: "running" },
+    { id: "gc1", parent_session_id: "c1", title: "孙会话 1", category: "delegation", status: "idle" },
+    { id: "c2", parent_session_id: "p1", title: "代码评审子会话", category: "代码评审", status: "idle" },
+    { id: "sc1", parent_session_id: "super_1", title: "中枢子任务", category: "delegation", status: "running" },
+    { id: "p2", title: "主会话 2", category: "coding", status: "idle" },
+    { id: "ext_del", title: "历史外部委派", category: "delegation", status: "idle" },
+    { id: "orphan", parent_session_id: "deleted_parent", title: "孤儿子会话", category: "delegation", status: "idle" },
+  ];
+  const byId = new Map([
+    ["super_1", { id: "super_1", is_super: true, title: "中枢主脑 · Axon Core", status: "idle" }],
+    ...treeSessions.map((s) => [s.id, s]),
+  ]);
+
+  // Default collapsed: only top-level parents appear in rows (+ collapsed orphan section);
+  // attached children are NOT counted as noise-hidden.
+  const collapsed = buildSessionHierarchy({
+    sessions: treeSessions,
+    allSessionsById: byId,
+    category: "all",
+    tag: "",
+    hideNoise: true,
+    selectedId: "p1",
+    superSessionId: "super_1",
+  });
+  assert.deepEqual(
+    collapsed.rows.map((r) => (r.kind === "section" ? `sec:${r.sectionId}:${r.count}` : `${r.session.id}(d=${r.depth},ch=${r.childCount},run=${r.runningChildCount})`)),
+    ["p1(d=0,ch=3,run=1)", "p2(d=0,ch=0,run=0)", "sec:detached_children:1"]
+  );
+  assert.equal(collapsed.superChildSummary.totalCount, 1);
+  assert.equal(collapsed.superChildSummary.runningCount, 1);
+  assert.equal(collapsed.categoryCounts.all, 2);
+  assert.equal(collapsed.hiddenByHygieneCount, 1); // only unattached ext_del
+
+  // Expanding p1 + c1 + super reveals multi-level indented tree and section dividers.
+  const expanded = buildSessionHierarchy({
+    sessions: treeSessions,
+    allSessionsById: byId,
+    category: "all",
+    tag: "",
+    hideNoise: true,
+    selectedId: "gc1",
+    superSessionId: "super_1",
+    expandedParentIds: new Set(["p1", "c1"]),
+    superExpanded: true,
+    detachedExpanded: true,
+  });
+  assert.deepEqual(
+    expanded.rows.map((r) => (r.kind === "section" ? `sec:${r.sectionId}` : `${r.session.id}@d${r.depth}`)),
+    [
+      "sec:super_children",
+      "sc1@d1",
+      "sec:parents",
+      "p1@d0",
+      "c1@d1",
+      "gc1@d2",
+      "c2@d1",
+      "p2@d0",
+      "sec:detached_children",
+      "orphan@d1",
+    ]
+  );
+
+  // Ancestor chain traces grandchild -> child -> parent safely.
+  assert.deepEqual(getAncestorChain("gc1", byId), ["c1", "p1"]);
+
+  // Substantive category tab keeps parent's children expandable and promotes cross-category child with parentTitle.
+  const reviewTab = buildSessionHierarchy({
+    sessions: treeSessions,
+    allSessionsById: byId,
+    category: "代码评审",
+    tag: "",
+    hideNoise: true,
+    selectedId: "",
+    superSessionId: "super_1",
+  });
+  assert.equal(reviewTab.rows.length, 1);
+  assert.equal(reviewTab.rows[0].kind, "session");
+  assert.equal(reviewTab.rows[0].session.id, "c2");
+  assert.equal(reviewTab.rows[0].parentTitle, "主会话 1");
+
+  // Delegation tab shows flat rows with parent breadcrumb hints.
+  const delTab = buildSessionHierarchy({
+    sessions: treeSessions,
+    allSessionsById: byId,
+    category: "delegation",
+    tag: "",
+    hideNoise: true,
+    selectedId: "",
+    superSessionId: "super_1",
+  });
+  const scRow = delTab.rows.find((r) => r.kind === "session" && r.session.id === "sc1");
+  assert.equal(scRow?.parentTitle, "中枢主脑 · Axon Core");
+});
+
+test("buildSessionHierarchy handles cycles, pinned children, and auto-expanded search cleanly", () => {
+  const cyclicAndPinned = [
+    { id: "p1", title: "父会话", category: "coding", status: "idle" },
+    { id: "c_pin", parent_session_id: "p1", title: "置顶子会话", category: "delegation", pinned: true, status: "idle" },
+    { id: "cyc_a", parent_session_id: "cyc_b", title: "环 A", category: "coding", status: "idle" },
+    { id: "cyc_b", parent_session_id: "cyc_a", title: "环 B", category: "coding", status: "idle" },
+  ];
+  const byId = new Map(cyclicAndPinned.map((s) => [s.id, s]));
+
+  const res = buildSessionHierarchy({
+    sessions: cyclicAndPinned,
+    allSessionsById: byId,
+    category: "all",
+    tag: "",
+    hideNoise: true,
+    selectedId: "",
+  });
+  // Pinned child is promoted to top with parentTitle; cyclic nodes neither hang nor vanish.
+  assert.deepEqual(
+    res.rows.map((r) => (r.kind === "session" ? r.session.id : r.key)),
+    ["c_pin", "p1", "cyc_a", "cyc_b"]
+  );
+  assert.equal(res.rows[0].kind === "session" && res.rows[0].parentTitle, "父会话");
+  assert.deepEqual(getAncestorChain("cyc_a", byId), ["cyc_b"]);
 });

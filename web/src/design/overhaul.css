@@ -382,11 +382,15 @@ select:focus-visible,
 
 .ax-super-pin {
   margin: 8px 10px 4px;
-  padding: 6px 10px;
+  padding: 0;
   border-radius: 10px;
   border: 1px solid var(--border-strong);
   background: var(--surface);
   box-shadow: var(--shadow-sm);
+}
+
+.ax-super-pin-main {
+  padding: 7px 10px;
 }
 
 .ax-session-list-scroll {
@@ -402,6 +406,12 @@ select:focus-visible,
   border-radius: 10px;
   border: 1px solid transparent;
   gap: 5px;
+}
+
+.ax-session-item.is-child {
+  padding: 6px 9px;
+  border-radius: 8px;
+  gap: 4px;
 }
 
 .ax-session-item.is-active {

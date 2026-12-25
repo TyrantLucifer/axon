@@ -2,6 +2,11 @@
 
 All notable changes to **Axon** are documented in this file.
 
+## [v0.1.3] - 2026-12-25
+
+- Separate parent and delegated child sessions in the Web UI conversation sidebar with collapsible child subtrees (collapsed by default) for both Axon Core and regular parent sessions, indented tree connectors, live running child counts, one-click collapse-all, detached child grouping, and automatic ancestor expansion on search or active child selection.
+- Enhance SQLite `ListSessionsWindow` with a cycle-safe recursive CTE so compact session loads always include ancestor parent sessions of windowed/selected children.
+
 ## [v0.1.2] - 2026-12-24
 
 - Fix ACP executor failure self-healing to recognize `plan model not specified` (including `⚠️` emoji variant) when an ACP server starts with an unhydrated model catalog, evicting/rebuilding the poisoned process and retrying cleanly instead of misreporting `completed`.

@@ -5,6 +5,10 @@ import {
   Archive,
   ArchiveRestore,
   CheckSquare,
+  ChevronDown,
+  ChevronRight,
+  ChevronsDownUp,
+  CornerDownRight,
   Eye,
   EyeOff,
   Folder,
@@ -28,8 +32,10 @@ import {
 } from "lucide-react";
 import {
   BUILTIN_CATEGORY_META,
-  filterSessions,
+  buildSessionHierarchy,
+  getAncestorChain,
   getSessionCategoryMeta,
+  isChildSession,
   isStructuralCategory,
   type CategoryFilterKey,
 } from "./sessionFilters";
@@ -160,6 +166,12 @@ export function SessionSidebar({
   const [batchCategory, setBatchCategory] = useState<string>("coding");
   const [confirmBatchDelete, setConfirmBatchDelete] = useState(false);
 
+  // Parent-child collapse/expand state (all child sessions collapsed by default)
+  const [expandedParentIds, setExpandedParentIds] = useState<Set<string>>(() => new Set());
+  const [superChildrenExpanded, setSuperChildrenExpanded] = useState(false);
+  const [detachedExpanded, setDetachedExpanded] = useState(false);
+  const lastAutoExpandedRef = useRef<string>("");
+
   const scrollParentRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
@@ -272,6 +284,17 @@ export function SessionSidebar({
     [superOverview, sessions]
   );
 
+  const allSessionsById = useMemo(() => {
+    const map = new Map<string, Session>();
+    for (const s of sessions) {
+      map.set(s.id, s);
+    }
+    if (superSession && !map.has(superSession.id)) {
+      map.set(superSession.id, superSession);
+    }
+    return map;
+  }, [sessions, superSession]);
+
   const regularSessions = useMemo(
     () => sessions.filter((s) => !s.is_super),
     [sessions]
@@ -324,7 +347,7 @@ export function SessionSidebar({
     let scratch = 0;
     let totalActive = 0;
     for (const s of regularSessions) {
-      if (s.status === "archived") continue;
+      if (s.status === "archived" || isChildSession(s)) continue;
       totalActive += 1;
       if (s.project_id) {
         counts.set(s.project_id, (counts.get(s.project_id) ?? 0) + 1);
@@ -348,32 +371,122 @@ export function SessionSidebar({
     });
   }, [projectScopedSessions, query, projectNameMap, nodeLabelMap]);
 
+  const autoExpandMatches = Boolean(query.trim() || tagFilter);
+
   const {
-    filteredSessions,
     categoryTabs,
     availableCategories,
     hiddenByHygieneCount,
     noiseSessionIds,
     tagOptions,
+    rows,
+    visibleSessions,
+    parentSessionCount,
+    attachedChildCount,
+    detachedChildCount,
+    superChildSummary,
+    detachedChildIdSet,
   } = useMemo(
     () =>
-      filterSessions(
-        searchedSessions,
-        categoryFilter,
-        tagFilter,
+      buildSessionHierarchy({
+        sessions: searchedSessions,
+        allSessionsById,
+        category: categoryFilter,
+        tag: tagFilter,
         hideNoise,
-        selectedSessionId,
-        workspaceSubstantiveCategories
-      ),
+        selectedId: selectedSessionId,
+        activeTurnRunning,
+        knownSubstantiveCategories: workspaceSubstantiveCategories,
+        superSessionId: superSession?.id ?? "",
+        expandedParentIds,
+        superExpanded: superChildrenExpanded,
+        detachedExpanded,
+        autoExpandMatches,
+      }),
     [
       searchedSessions,
+      allSessionsById,
       categoryFilter,
       tagFilter,
       hideNoise,
       selectedSessionId,
+      activeTurnRunning,
       workspaceSubstantiveCategories,
+      superSession?.id,
+      expandedParentIds,
+      superChildrenExpanded,
+      detachedExpanded,
+      autoExpandMatches,
     ]
   );
+
+  // Auto-expand ancestor chain once whenever the selected session switches to a child session
+  // (or transitions into the detached-children bucket after switching category/project filters),
+  // without overriding manual collapses on subsequent background refreshes.
+  const selectedIsDetached = Boolean(
+    selectedSessionId && detachedChildIdSet.has(selectedSessionId)
+  );
+  useEffect(() => {
+    if (!selectedSessionId) {
+      lastAutoExpandedRef.current = "";
+      return;
+    }
+    const autoExpandKey = `${selectedSessionId}|${selectedIsDetached ? "detached" : "tree"}`;
+    if (lastAutoExpandedRef.current === autoExpandKey) return;
+    if (!allSessionsById.has(selectedSessionId)) return;
+    lastAutoExpandedRef.current = autoExpandKey;
+
+    if (selectedIsDetached) {
+      setDetachedExpanded(true);
+      return;
+    }
+
+    const ancestors = getAncestorChain(selectedSessionId, allSessionsById);
+    if (ancestors.length === 0) return;
+
+    const superId = superSession?.id ?? "";
+    if (superId && ancestors.includes(superId)) {
+      setSuperChildrenExpanded(true);
+    }
+    const regularAncestors = ancestors.filter(
+      (id) => id !== superId && allSessionsById.has(id)
+    );
+    if (regularAncestors.length > 0) {
+      setExpandedParentIds((prev) => {
+        let changed = false;
+        const next = new Set(prev);
+        for (const id of regularAncestors) {
+          if (!next.has(id)) {
+            next.add(id);
+            changed = true;
+          }
+        }
+        return changed ? next : prev;
+      });
+    }
+  }, [selectedSessionId, selectedIsDetached, allSessionsById, superSession?.id]);
+
+  const toggleExpandParent = useCallback((parentId: string) => {
+    setExpandedParentIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(parentId)) next.delete(parentId);
+      else next.add(parentId);
+      return next;
+    });
+  }, []);
+
+  const collapseAllChildren = useCallback(() => {
+    setSuperChildrenExpanded(false);
+    setDetachedExpanded(false);
+    setExpandedParentIds((prev) => (prev.size === 0 ? prev : new Set()));
+  }, []);
+
+  const hasAnyExpandedChildren =
+    !autoExpandMatches &&
+    (superChildrenExpanded || detachedExpanded || expandedParentIds.size > 0);
+  const totalFoldableChildren = attachedChildCount + detachedChildCount;
+  const effectiveSuperExpanded =
+    superChildSummary.totalCount > 0 && (superChildrenExpanded || autoExpandMatches);
 
   // Auto-clear stale tagFilter or retired dynamic categoryFilter ONLY when genuinely gone from
   // regularSessions (e.g., after consolidation/undo) — never while typing a search query or switching projects.
@@ -403,8 +516,8 @@ export function SessionSidebar({
 
   const selectedIdSet = useMemo(() => new Set(selectedIds), [selectedIds]);
   const allVisibleSelected =
-    filteredSessions.length > 0 &&
-    filteredSessions.every((s) => selectedIdSet.has(s.id));
+    visibleSessions.length > 0 &&
+    visibleSessions.every((s) => selectedIdSet.has(s.id));
 
   // Clear hidden stale selection whenever scope filters change
   useEffect(() => {
@@ -445,10 +558,19 @@ export function SessionSidebar({
   }, [projects, projectCounts]);
 
   const rowVirtualizer = useVirtualizer({
-    count: filteredSessions.length,
+    count: rows.length,
     getScrollElement: () => scrollParentRef.current,
-    getItemKey: useCallback((index: number) => filteredSessions[index].id, [filteredSessions]),
-    estimateSize: () => 64,
+    getItemKey: useCallback((index: number) => rows[index].key, [rows]),
+    estimateSize: useCallback(
+      (index: number) => {
+        const row = rows[index];
+        if (!row) return 64;
+        if (row.kind === "section") return 30;
+        if (row.depth > 0) return row.childCount > 0 ? 74 : 54;
+        return row.childCount > 0 ? 84 : 64;
+      },
+      [rows]
+    ),
     overscan: 10,
   });
 
@@ -839,8 +961,8 @@ export function SessionSidebar({
               onClick={() => setHideNoise((v) => !v)}
               title={
                 hideNoise
-                  ? "已隐藏无效与委派子会话，点击显示全部"
-                  : "当前显示全部会话，点击隐藏无效与委派子会话"
+                  ? "已隐藏无效与未关联父会话的外部委派记录，点击显示"
+                  : "当前已显示无效与外部委派记录，点击隐藏"
               }
             >
               {hideNoise ? <EyeOff size={11} /> : <Eye size={11} />}
@@ -861,26 +983,43 @@ export function SessionSidebar({
               {batchBusy ? <Loader2 size={11} className="spin" /> : <Archive size={11} />}
               <span>一键归档无效 ({noiseSessionIds.length})</span>
             </button>
+          ) : totalFoldableChildren > 0 ? (
+            <span className="ax-hygiene-meta">
+              主 {parentSessionCount} · 子 {totalFoldableChildren}
+            </span>
           ) : (
-            <span className="ax-hygiene-meta">共 {filteredSessions.length} 条</span>
+            <span className="ax-hygiene-meta">共 {visibleSessions.length} 条</span>
           )}
 
-          <button
-            type="button"
-            className={`ax-hygiene-toggle ${selectMode ? "is-on" : ""}`}
-            onClick={() => {
-              setActionsId(null);
-              setConfirmDeleteId(null);
-              setEditingCatId(null);
-              setSelectMode((v) => !v);
-              setSelectedIds([]);
-              setConfirmBatchDelete(false);
-            }}
-            title="开启多选批量分类、归档或删除"
-          >
-            <CheckSquare size={11} />
-            <span>{selectMode ? "退出批量" : "批量"}</span>
-          </button>
+          <div style={{ display: "inline-flex", alignItems: "center", gap: 4 }}>
+            {hasAnyExpandedChildren && (
+              <button
+                type="button"
+                className="ax-hygiene-toggle"
+                onClick={collapseAllChildren}
+                title="一键折叠所有已展开的子会话"
+              >
+                <ChevronsDownUp size={11} />
+                <span>折叠子会话</span>
+              </button>
+            )}
+            <button
+              type="button"
+              className={`ax-hygiene-toggle ${selectMode ? "is-on" : ""}`}
+              onClick={() => {
+                setActionsId(null);
+                setConfirmDeleteId(null);
+                setEditingCatId(null);
+                setSelectMode((v) => !v);
+                setSelectedIds([]);
+                setConfirmBatchDelete(false);
+              }}
+              title="开启多选批量分类、归档或删除"
+            >
+              <CheckSquare size={11} />
+              <span>{selectMode ? "退出批量" : "批量"}</span>
+            </button>
+          </div>
         </div>
 
         {/* Collapsible Smart Organize & AI Classification Panel */}
@@ -1197,69 +1336,113 @@ export function SessionSidebar({
       </div>
 
       {/* Pinned Axon Core Super Channel */}
-      <button
-        type="button"
-        className={`ax-super-pin ${isSuperActive ? "is-active" : ""}`}
+      <div
+        className={`ax-super-pin ${isSuperActive ? "is-active" : ""} ${
+          superChildSummary.totalCount > 0 ? "has-children" : ""
+        }`}
         style={inSheet ? { margin: "10px 0 6px" } : undefined}
-        onClick={onOpenSuper}
-        title="中枢主脑（Axon Core）：统一主控通道，自主拆解目标、并发委派专家编队并输出决策卡"
       >
-        <span
-          style={{
-            width: 30,
-            height: 30,
-            borderRadius: 9,
-            background: "var(--accent-soft)",
-            color: "var(--accent-text)",
-            display: "inline-flex",
-            alignItems: "center",
-            justifyContent: "center",
-            flexShrink: 0,
-          }}
+        <button
+          type="button"
+          className="ax-super-pin-main"
+          onClick={onOpenSuper}
+          title="中枢主脑（Axon Core）：统一主控通道，自主拆解目标、并发委派专家编队并输出决策卡"
         >
-          <Zap size={15} />
-        </span>
-        <div style={{ flex: 1, minWidth: 0 }}>
-          <div
+          <span
             style={{
-              display: "flex",
+              width: 30,
+              height: 30,
+              borderRadius: 9,
+              background: "var(--accent-soft)",
+              color: "var(--accent-text)",
+              display: "inline-flex",
               alignItems: "center",
-              gap: 6,
-              fontSize: 13,
-              fontWeight: 600,
-              color: "var(--text-strong)",
+              justifyContent: "center",
+              flexShrink: 0,
             }}
           >
-            <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-              中枢主脑 · Axon Core
-            </span>
-            {superSession?.status === "running" && <span className="ax-pulse-dot" />}
-          </div>
-          <div
-            style={{
-              display: "flex",
-              alignItems: "center",
-              gap: 6,
-              marginTop: 2,
-              fontSize: 11,
-              color: "var(--muted)",
-              flexWrap: "wrap",
-            }}
-          >
-            {pendingDecisions > 0 ? (
-              <span style={{ color: "var(--amber)", fontWeight: 600 }}>
-                {pendingDecisions} 项待决
+            <Zap size={15} />
+          </span>
+          <div style={{ flex: 1, minWidth: 0 }}>
+            <div
+              style={{
+                display: "flex",
+                alignItems: "center",
+                gap: 6,
+                fontSize: 13,
+                fontWeight: 600,
+                color: "var(--text-strong)",
+              }}
+            >
+              <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                中枢主脑 · Axon Core
               </span>
-            ) : activeDelegations > 0 ? (
-              <span style={{ color: "var(--emerald)", fontWeight: 600 }}>
-                {activeDelegations} 项专家任务
-              </span>
-            ) : (
-              null
+              {superSession?.status === "running" && <span className="ax-pulse-dot" />}
+            </div>
+            {(pendingDecisions > 0 || activeDelegations > 0) && (
+              <div
+                style={{
+                  display: "flex",
+                  alignItems: "center",
+                  gap: 6,
+                  marginTop: 2,
+                  fontSize: 11,
+                  color: "var(--muted)",
+                  flexWrap: "wrap",
+                }}
+              >
+                {pendingDecisions > 0 ? (
+                  <span style={{ color: "var(--amber)", fontWeight: 600 }}>
+                    {pendingDecisions} 项待决
+                  </span>
+                ) : activeDelegations > 0 ? (
+                  <span style={{ color: "var(--emerald)", fontWeight: 600 }}>
+                    {activeDelegations} 项专家任务
+                  </span>
+                ) : null}
+              </div>
             )}
           </div>
-        </div>
-      </button>
+        </button>
+
+        {superChildSummary.totalCount > 0 && (
+          <button
+            type="button"
+            className={`ax-super-children-bar ${effectiveSuperExpanded ? "is-expanded" : ""}`}
+            aria-expanded={effectiveSuperExpanded}
+            aria-label={
+              effectiveSuperExpanded
+                ? `收起中枢主脑的 ${superChildSummary.totalCount} 个子会话`
+                : `展开中枢主脑的 ${superChildSummary.totalCount} 个子会话`
+            }
+            disabled={autoExpandMatches}
+            title={
+              autoExpandMatches
+                ? `当前筛选命中 ${superChildSummary.totalCount} 个中枢主脑子会话`
+                : effectiveSuperExpanded
+                ? "点击折叠中枢主脑子会话"
+                : "点击展开中枢主脑子会话"
+            }
+            onClick={() => setSuperChildrenExpanded((v) => !v)}
+          >
+            {effectiveSuperExpanded ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
+            <CornerDownRight size={11} />
+            <span>
+              {autoExpandMatches
+                ? `命中 ${superChildSummary.totalCount} 个子会话`
+                : effectiveSuperExpanded
+                ? `收起 ${superChildSummary.totalCount} 个子会话`
+                : `${superChildSummary.totalCount} 个子会话`}
+            </span>
+            {superChildSummary.runningCount > 0 && (
+              <span className="ax-child-running-pill">
+                <span className="ax-pulse-dot" />
+                <span>{superChildSummary.runningCount} 运行中</span>
+              </span>
+            )}
+          </button>
+        )}
+      </div>
 
       {/* Virtualized Session List (60fps for 1,750+ sessions) */}
       <div
@@ -1267,7 +1450,7 @@ export function SessionSidebar({
         className="ax-session-list-scroll"
         style={inSheet ? { padding: "4px 0 12px" } : undefined}
       >
-        {filteredSessions.length === 0 ? (
+        {rows.length === 0 ? (
           <div
             style={{
               padding: "28px 14px",
@@ -1291,8 +1474,70 @@ export function SessionSidebar({
             }}
           >
             {rowVirtualizer.getVirtualItems().map((virtualRow) => {
-              const s = filteredSessions[virtualRow.index];
-              if (!s) return null;
+              const row = rows[virtualRow.index];
+              if (!row) return null;
+
+              if (row.kind === "section") {
+                const isClickable = Boolean(row.collapsible) && !autoExpandMatches;
+                return (
+                  <div
+                    key={row.key}
+                    data-index={virtualRow.index}
+                    ref={rowVirtualizer.measureElement}
+                    style={{
+                      position: "absolute",
+                      top: 0,
+                      left: 0,
+                      width: "100%",
+                      transform: `translateY(${virtualRow.start}px)`,
+                      paddingBottom: 3,
+                    }}
+                  >
+                    {isClickable ? (
+                      <button
+                        type="button"
+                        className={`ax-session-section-row is-collapsible ${
+                          row.expanded ? "is-expanded" : ""
+                        }`}
+                        aria-expanded={row.expanded}
+                        onClick={() => {
+                          if (row.sectionId === "super_children") {
+                            setSuperChildrenExpanded((v) => !v);
+                          } else if (row.sectionId === "detached_children") {
+                            setDetachedExpanded((v) => !v);
+                          }
+                        }}
+                      >
+                        {row.expanded ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
+                        <span>{row.label}</span>
+                        <span className="ax-session-section-count">{row.count}</span>
+                        {(row.runningCount ?? 0) > 0 && (
+                          <span className="ax-child-running-pill">
+                            <span className="ax-pulse-dot" />
+                            <span>{row.runningCount} 运行中</span>
+                          </span>
+                        )}
+                        <span className="ax-session-section-action">
+                          {row.expanded ? "收起" : "展开"}
+                        </span>
+                      </button>
+                    ) : (
+                      <div className="ax-session-section-row">
+                        <span>{row.label}</span>
+                        <span className="ax-session-section-count">{row.count}</span>
+                        {(row.runningCount ?? 0) > 0 && (
+                          <span className="ax-child-running-pill">
+                            <span className="ax-pulse-dot" />
+                            <span>{row.runningCount} 运行中</span>
+                          </span>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                );
+              }
+
+              const s = row.session;
               const isActive = s.id === selectedSessionId;
               const isRunning =
                 s.status === "running" || (isActive && activeTurnRunning);
@@ -1305,12 +1550,20 @@ export function SessionSidebar({
               const catMeta = getSessionCategoryMeta(s.category);
               const firstTag = tagFilter || s.tags?.[0];
               const showActions = actionsId === s.id && !selectMode && !isConfirming && !isEditingCat;
+              const isChildRow = row.depth > 0;
 
               return (
                 <div
-                  key={s.id}
+                  key={row.key}
                   data-index={virtualRow.index}
                   ref={rowVirtualizer.measureElement}
+                  className={
+                    isChildRow
+                      ? `ax-session-tree-slot is-depth-${row.depth} ${
+                          row.isLastChild ? "is-last-child" : ""
+                        }`
+                      : undefined
+                  }
                   style={{
                     position: "absolute",
                     top: 0,
@@ -1325,6 +1578,8 @@ export function SessionSidebar({
                     tabIndex={0}
                     className={`ax-session-item ${isActive ? "is-active" : ""} ${
                       isChecked ? "is-selected" : ""
+                    } ${isChildRow ? "is-child" : ""} ${
+                      row.childCount > 0 ? "has-children" : ""
                     }`}
                     style={{ position: "relative" }}
                     onBlur={(e) => {
@@ -1367,6 +1622,13 @@ export function SessionSidebar({
                           onClick={(e) => e.stopPropagation()}
                           onChange={() => toggleSelectOne(s.id)}
                           style={{ accentColor: "var(--accent)", margin: 0, flexShrink: 0 }}
+                        />
+                      )}
+                      {isChildRow && (
+                        <CornerDownRight
+                          size={11}
+                          className="ax-session-child-icon"
+                          aria-hidden="true"
                         />
                       )}
                       {isRunning && (
@@ -1414,6 +1676,16 @@ export function SessionSidebar({
                         </div>
                       )}
                     </div>
+
+                    {row.parentTitle && !showActions && !isEditingCat && !isConfirming && (
+                      <div
+                        className="ax-session-parent-hint"
+                        title={`所属父会话：${row.parentTitle}`}
+                      >
+                        <CornerDownRight size={10} aria-hidden="true" />
+                        <span>{row.parentTitle}</span>
+                      </div>
+                    )}
 
                     {showActions ? (
                       <div className="ax-session-actions" onClick={(e) => e.stopPropagation()}>
@@ -1564,6 +1836,40 @@ export function SessionSidebar({
                         <span className="ax-session-time">{formatRelativeTime(s.updated_at)}</span>
                       </div>
                     )}
+
+                    {row.childCount > 0 && !showActions && !isEditingCat && !isConfirming && (
+                      <button
+                        type="button"
+                        className={`ax-session-children-toggle ${row.expanded ? "is-expanded" : ""}`}
+                        aria-expanded={row.expanded}
+                        aria-label={
+                          row.expanded
+                            ? `折叠 ${s.title || s.id} 的 ${row.childCount} 个子会话`
+                            : `展开 ${s.title || s.id} 的 ${row.childCount} 个子会话`
+                        }
+                        disabled={autoExpandMatches}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          toggleExpandParent(s.id);
+                        }}
+                      >
+                        {row.expanded ? <ChevronDown size={11} /> : <ChevronRight size={11} />}
+                        <CornerDownRight size={10} />
+                        <span>
+                          {autoExpandMatches
+                            ? `命中 ${row.childCount} 个子会话`
+                            : row.expanded
+                            ? `收起 ${row.childCount} 个子会话`
+                            : `${row.childCount} 个子会话`}
+                        </span>
+                        {row.runningChildCount > 0 && (
+                          <span className="ax-child-running-pill">
+                            <span className="ax-pulse-dot" />
+                            <span>{row.runningChildCount} 运行中</span>
+                          </span>
+                        )}
+                      </button>
+                    )}
                   </div>
                 </div>
               );
@@ -1598,10 +1904,10 @@ export function SessionSidebar({
               <button
                 type="button"
                 className="ax-hygiene-toggle"
-                disabled={filteredSessions.length === 0}
+                disabled={visibleSessions.length === 0}
                 onClick={() =>
                   setSelectedIds(
-                    allVisibleSelected ? [] : filteredSessions.map((s) => s.id)
+                    allVisibleSelected ? [] : visibleSessions.map((s) => s.id)
                   )
                 }
               >

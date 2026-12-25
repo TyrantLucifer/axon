@@ -231,6 +231,51 @@ func TestListSessionsWindow(t *testing.T) {
 	}
 }
 
+func TestListSessionsWindowIncludesAncestors(t *testing.T) {
+	ctx := context.Background()
+	st, err := Open(filepath.Join(t.TempDir(), "window_ancestors.db"))
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer st.Close()
+
+	base := time.Date(2026, 12, 25, 10, 0, 0, 0, time.UTC)
+	items := []core.Session{
+		{ID: "gp_old", Title: "Grandparent", Status: core.SessionIdle, CreatedAt: base, UpdatedAt: base},
+		{ID: "p_old", ParentSessionID: "gp_old", Title: "Parent", Status: core.SessionIdle, CreatedAt: base, UpdatedAt: base.Add(time.Minute)},
+		{ID: "unrelated_old", Title: "Unrelated Old", Status: core.SessionIdle, CreatedAt: base, UpdatedAt: base.Add(2 * time.Minute)},
+		{ID: "cyc_a", ParentSessionID: "cyc_b", Title: "Cycle A", Status: core.SessionIdle, CreatedAt: base, UpdatedAt: base.Add(3 * time.Minute)},
+		{ID: "cyc_b", ParentSessionID: "cyc_a", Title: "Cycle B", Status: core.SessionIdle, CreatedAt: base, UpdatedAt: base.Add(4 * time.Minute)},
+		{ID: "orphan_new", ParentSessionID: "missing_parent", Title: "Orphan Child", Status: core.SessionIdle, CreatedAt: base, UpdatedAt: base.Add(5 * time.Minute)},
+		{ID: "child_new", ParentSessionID: "p_old", Title: "Newest Child", Status: core.SessionIdle, CreatedAt: base, UpdatedAt: base.Add(6 * time.Minute)},
+	}
+	for _, s := range items {
+		if err := st.CreateSession(ctx, s); err != nil {
+			t.Fatalf("CreateSession(%s): %v", s.ID, err)
+		}
+	}
+
+	got, total, err := st.ListSessionsWindow(ctx, 2, "cyc_a")
+	if err != nil {
+		t.Fatalf("ListSessionsWindow failed: %v", err)
+	}
+	if total != len(items) {
+		t.Fatalf("expected total=%d, got %d", len(items), total)
+	}
+	seen := map[string]bool{}
+	for _, s := range got {
+		seen[s.ID] = true
+	}
+	for _, want := range []string{"child_new", "orphan_new", "p_old", "gp_old", "cyc_a", "cyc_b"} {
+		if !seen[want] {
+			t.Fatalf("expected session %q in ancestor-inclusive window, got %+v", want, seen)
+		}
+	}
+	if seen["unrelated_old"] {
+		t.Fatalf("did not expect unrelated_old in limited window")
+	}
+}
+
 func TestUpdateSessionPreservingTimesAndAssignProjectPreservesUpdatedAt(t *testing.T) {
 	ctx := context.Background()
 	st, err := Open(filepath.Join(t.TempDir(), "preserve_times.db"))
