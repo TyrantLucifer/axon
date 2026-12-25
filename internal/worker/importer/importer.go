@@ -12,6 +12,7 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/klauspost/compress/zstd"
@@ -71,23 +72,29 @@ func (r *Registry) DiscoverAll(_ context.Context, limit int) ([]worker.ExternalS
 
 	all = append(all, scanDirWithHost(r.roots.DSHDir, "deepseek", "cloud", func(p string) bool {
 		base := filepath.Base(p)
-		return strings.HasSuffix(base, ".jsonl.zstd") || strings.HasSuffix(base, ".jsonl")
+		if !strings.HasSuffix(base, ".jsonl.zstd") && !strings.HasSuffix(base, ".jsonl") {
+			return false
+		}
+		return !IsNonExternalSession("deepseek", p)
 	}, func(p string) string {
 		return filepath.Base(filepath.Dir(p))
 	})...)
 
 	all = append(all, scanDirWithHost(r.roots.ClaudeDir, "claude", "cloud", func(p string) bool {
 		norm := filepath.ToSlash(p)
-		if strings.Contains(norm, "/subagents/") {
+		if !strings.HasSuffix(norm, ".jsonl") {
 			return false
 		}
-		return strings.HasSuffix(norm, ".jsonl")
+		return !IsNonExternalSession("claude", p)
 	}, func(p string) string {
 		return strings.TrimSuffix(filepath.Base(p), ".jsonl")
 	})...)
 
 	all = append(all, scanDirWithHost(r.roots.PiDir, "pi", "cloud", func(p string) bool {
-		return strings.HasSuffix(p, ".jsonl")
+		if !strings.HasSuffix(p, ".jsonl") {
+			return false
+		}
+		return !IsNonExternalSession("pi", p)
 	}, extractPiID)...)
 
 	all = append(all, scanGeminiChatsDir(r.roots.GeminiDir, "cloud")...)
@@ -520,7 +527,7 @@ func scanAgyBrainDir(brainRoot, sourceHost string) []worker.ExternalSessionMeta 
 			chosenPath = compactPath
 			chosenInfo = fi
 		}
-		if chosenPath == "" {
+		if chosenPath == "" || IsNonExternalSession("agy", chosenPath) {
 			continue
 		}
 		out = append(out, worker.ExternalSessionMeta{
@@ -557,6 +564,9 @@ func scanGeminiChatsDir(geminiTmpRoot, sourceHost string) []worker.ExternalSessi
 		}
 		info, err := d.Info()
 		if err != nil || info.Size() == 0 {
+			return nil
+		}
+		if IsNonExternalSession("gemini", path) {
 			return nil
 		}
 		extID := extractGeminiID(path)
@@ -744,10 +754,7 @@ func scanImportedRoot(importedRoot string) []worker.ExternalSessionMeta {
 				if !strings.HasSuffix(p, ".jsonl") && !strings.HasSuffix(p, ".jsonl.zst") && !strings.HasSuffix(p, ".jsonl.zstd") && !strings.HasSuffix(p, ".json") {
 					return false
 				}
-				if strings.EqualFold(adapterName, "codex") && IsNonExternalCodexSession(p) {
-					return false
-				}
-				return true
+				return !IsNonExternalSession(adapterName, p)
 			}, idFn)...)
 		}
 	}
@@ -975,23 +982,42 @@ func extractCodexID(path string) string {
 	return base
 }
 
-// IsNonExternalCodexSession inspects only the first line (`session_meta`) of a Codex rollout
-// log (.jsonl or .jsonl.zst) and returns true when the rollout is NOT an independent interactive
-// external Codex conversation:
-//   - originator == "axon": created natively by Axon's codex app-server; re-importing after
-//     /switch, rollover, or a startup race creates an incomplete duplicate session.
-//   - originator == "codex_exec" or source == "exec": non-interactive one-shot `codex exec`
-//     subprocess (e.g., spawned by another agent such as Gemini/Claude via shell, or Axon's
-//     exec fallback driver).
-//   - source is an object containing "subagent": Codex's internal subagent thread (analogous to
-//     Claude Code's `/subagents/` directory).
-//
-// Files without a `session_meta` header fail open (return false) so legacy or synthetic logs
-// remain discoverable.
-func IsNonExternalCodexSession(sourcePath string) bool {
+var axonInjectedPreambleMarkers = []string{
+	"# OneMemory 长期记忆索引（Progressive Disclosure",
+	"[Axon 专家角色预设：",
+	core.HandoffHeading,
+}
+
+type nonExternalCacheEntry struct {
+	size        int64
+	modTimeNano int64
+	result      bool
+}
+
+var (
+	nonExternalCacheMu sync.RWMutex
+	nonExternalCache   = make(map[string]nonExternalCacheEntry)
+)
+
+const nonExternalCacheMaxEntries = 8192
+
+func hasAxonInjectedPreamble(text string) bool {
+	trimmed := strings.TrimSpace(text)
+	if trimmed == "" {
+		return false
+	}
+	for _, marker := range axonInjectedPreambleMarkers {
+		if strings.HasPrefix(trimmed, marker) || strings.Contains(trimmed, "\n"+marker) {
+			return true
+		}
+	}
+	return false
+}
+
+func readHeadLines(sourcePath string, maxLines int, maxBytes int64) (lines []string, reachedEOF bool) {
 	f, err := os.Open(sourcePath)
 	if err != nil {
-		return false
+		return nil, false
 	}
 	defer f.Close()
 
@@ -999,20 +1025,215 @@ func IsNonExternalCodexSession(sourcePath string) bool {
 	if strings.HasSuffix(sourcePath, ".zst") || strings.HasSuffix(sourcePath, ".zstd") {
 		dec, err := zstd.NewReader(f)
 		if err != nil {
-			return false
+			return nil, false
 		}
 		defer dec.Close()
 		reader = dec
 	}
 
-	// Cap line-1 reads at 2 MiB to handle large base_instructions safely without unbounded memory.
-	br := bufio.NewReaderSize(io.LimitReader(reader, 2<<20), 64*1024)
-	rawLine, err := br.ReadBytes('\n')
-	if len(rawLine) == 0 && err != nil {
+	limited := &io.LimitedReader{R: reader, N: maxBytes}
+	br := bufio.NewReaderSize(limited, 64*1024)
+	lines = make([]string, 0, maxLines)
+	for len(lines) < maxLines {
+		rawLine, err := br.ReadBytes('\n')
+		if len(rawLine) > 0 {
+			if trimmed := strings.TrimSpace(string(rawLine)); trimmed != "" {
+				lines = append(lines, trimmed)
+			}
+		}
+		if err != nil {
+			if err == io.EOF && limited.N > 0 {
+				reachedEOF = true
+			}
+			break
+		}
+	}
+	return lines, reachedEOF
+}
+
+func firstUserTurnHasAxonPreamble(lines []string) bool {
+	for _, line := range lines {
+		var m map[string]any
+		if json.Unmarshal([]byte(line), &m) != nil {
+			continue
+		}
+		if t, _ := m["type"].(string); t == "queue-operation" {
+			if op, _ := m["operation"].(string); op == "enqueue" {
+				if c, _ := m["content"].(string); c != "" {
+					return hasAxonInjectedPreamble(c)
+				}
+			}
+			continue
+		}
+		role, text := extractRoleAndText(m)
+		if role != "user" || text == "" || isInjectedBoilerplate(role, text) {
+			continue
+		}
+		return hasAxonInjectedPreamble(text)
+	}
+	return false
+}
+
+func isNonExternalGeminiSession(sourcePath string) bool {
+	f, err := os.Open(sourcePath)
+	if err != nil {
 		return false
 	}
-	line := strings.TrimSpace(string(rawLine))
-	if line == "" {
+	defer f.Close()
+	raw, err := io.ReadAll(io.LimitReader(f, 512*1024))
+	if err != nil || len(raw) == 0 {
+		return false
+	}
+	var doc struct {
+		Messages []struct {
+			Type    string `json:"type"`
+			Content any    `json:"content"`
+		} `json:"messages"`
+	}
+	if json.Unmarshal(raw, &doc) != nil {
+		return false
+	}
+	for _, msg := range doc.Messages {
+		if strings.EqualFold(strings.TrimSpace(msg.Type), "user") {
+			txt := extractContentField(msg.Content)
+			if txt == "" {
+				continue
+			}
+			return hasAxonInjectedPreamble(txt)
+		}
+	}
+	return false
+}
+
+// IsNonExternalSession reports whether a local/uploaded CLI session file for any supported
+// engine is NOT an independent external interactive conversation (e.g., Axon-managed native
+// sessions, internal subagent threads, or non-interactive one-shot exec runs) and should be
+// excluded from external discovery and background auto-adoption.
+func IsNonExternalSession(adapterName, sourcePath string) bool {
+	adapter := strings.ToLower(strings.TrimSpace(adapterName))
+	if adapter == "claude" {
+		norm := filepath.ToSlash(sourcePath)
+		if strings.Contains(norm, "/subagents/") {
+			return true
+		}
+		base := filepath.Base(norm)
+		if strings.HasPrefix(base, "agent-") && strings.HasSuffix(base, ".jsonl") {
+			return true
+		}
+	}
+
+	fi, statErr := os.Stat(sourcePath)
+	cacheKey := adapter + "\x00" + sourcePath
+	if statErr == nil {
+		nonExternalCacheMu.RLock()
+		ent, ok := nonExternalCache[cacheKey]
+		nonExternalCacheMu.RUnlock()
+		if ok && ent.size == fi.Size() && ent.modTimeNano == fi.ModTime().UnixNano() {
+			return ent.result
+		}
+	}
+
+	var res bool
+	switch adapter {
+	case "codex":
+		res = IsNonExternalCodexSession(sourcePath)
+	case "agy":
+		res = IsNonExternalAgySession(sourcePath)
+	case "claude":
+		res = IsNonExternalClaudeSession(sourcePath)
+	case "gemini":
+		res = isNonExternalGeminiSession(sourcePath)
+	default:
+		lines, _ := readHeadLines(sourcePath, 16, 512*1024)
+		res = firstUserTurnHasAxonPreamble(lines)
+	}
+
+	if statErr == nil {
+		nonExternalCacheMu.Lock()
+		if len(nonExternalCache) >= nonExternalCacheMaxEntries {
+			nonExternalCache = make(map[string]nonExternalCacheEntry)
+		}
+		nonExternalCache[cacheKey] = nonExternalCacheEntry{
+			size:        fi.Size(),
+			modTimeNano: fi.ModTime().UnixNano(),
+			result:      res,
+		}
+		nonExternalCacheMu.Unlock()
+	}
+	return res
+}
+
+// IsNonExternalAgySession filters out Antigravity (agy) internal subagent transcripts
+// (which start with source="SYSTEM" and proceed to MODEL response or EOF with zero
+// USER_EXPLICIT turns) as well as Axon-originated agy sessions whose first USER_EXPLICIT
+// turn carries Axon's injected context preamble.
+func IsNonExternalAgySession(sourcePath string) bool {
+	lines, reachedEOF := readHeadLines(sourcePath, 32, 2<<20)
+	if len(lines) == 0 {
+		return false
+	}
+	firstIsSystem := false
+	hasUserExplicit := false
+	sawModelAfterSystem := false
+	for i, line := range lines {
+		var rec struct {
+			Source  string `json:"source"`
+			Type    string `json:"type"`
+			Content string `json:"content"`
+		}
+		if err := json.Unmarshal([]byte(line), &rec); err != nil {
+			continue
+		}
+		if i == 0 && strings.EqualFold(strings.TrimSpace(rec.Source), "SYSTEM") {
+			firstIsSystem = true
+		}
+		if rec.Source == "USER_EXPLICIT" && rec.Type == "USER_INPUT" {
+			hasUserExplicit = true
+			if hasAxonInjectedPreamble(extractUserRequestTag(rec.Content)) {
+				return true
+			}
+			break
+		}
+		if firstIsSystem && rec.Source == "MODEL" && rec.Type == "PLANNER_RESPONSE" {
+			sawModelAfterSystem = true
+		}
+	}
+	if firstIsSystem && !hasUserExplicit && (sawModelAfterSystem || reachedEOF) {
+		return true
+	}
+	return false
+}
+
+// IsNonExternalClaudeSession filters out Claude Code subagent logs (both nested `/subagents/`
+// and flat-uploaded `agent-*.jsonl` files, plus records marked `"isSidechain": true`) and
+// Axon-originated Claude sessions whose first user/enqueued prompt carries Axon's preamble.
+func IsNonExternalClaudeSession(sourcePath string) bool {
+	norm := filepath.ToSlash(sourcePath)
+	if strings.Contains(norm, "/subagents/") {
+		return true
+	}
+	base := filepath.Base(norm)
+	if strings.HasPrefix(base, "agent-") && strings.HasSuffix(base, ".jsonl") {
+		return true
+	}
+	lines, _ := readHeadLines(sourcePath, 20, 512*1024)
+	for _, line := range lines {
+		var rec struct {
+			IsSidechain bool `json:"isSidechain"`
+		}
+		if json.Unmarshal([]byte(line), &rec) == nil && rec.IsSidechain {
+			return true
+		}
+	}
+	return firstUserTurnHasAxonPreamble(lines)
+}
+
+// IsNonExternalCodexSession inspects the leading records of a Codex rollout log (.jsonl or
+// .jsonl.zst) and returns true when the rollout is NOT an independent interactive external
+// Codex conversation.
+func IsNonExternalCodexSession(sourcePath string) bool {
+	lines, _ := readHeadLines(sourcePath, 8, 2<<20)
+	if len(lines) == 0 {
 		return false
 	}
 	var head struct {
@@ -1022,31 +1243,29 @@ func IsNonExternalCodexSession(sourcePath string) bool {
 			Source     json.RawMessage `json:"source"`
 		} `json:"payload"`
 	}
-	if err := json.Unmarshal([]byte(line), &head); err != nil || head.Type != "session_meta" {
-		return false
-	}
-	orig := strings.TrimSpace(head.Payload.Originator)
-	if strings.EqualFold(orig, "axon") || strings.EqualFold(orig, "codex_exec") {
-		return true
-	}
-	rawSrc := strings.TrimSpace(string(head.Payload.Source))
-	if rawSrc == "" || rawSrc == "null" {
-		return false
-	}
-	var srcStr string
-	if json.Unmarshal(head.Payload.Source, &srcStr) == nil {
-		if strings.EqualFold(strings.TrimSpace(srcStr), "exec") {
+	if err := json.Unmarshal([]byte(lines[0]), &head); err == nil && head.Type == "session_meta" {
+		orig := strings.TrimSpace(head.Payload.Originator)
+		if strings.EqualFold(orig, "axon") || strings.EqualFold(orig, "codex_exec") {
 			return true
 		}
-		return false
-	}
-	var srcObj map[string]any
-	if json.Unmarshal(head.Payload.Source, &srcObj) == nil {
-		if _, isSubagent := srcObj["subagent"]; isSubagent {
-			return true
+		rawSrc := strings.TrimSpace(string(head.Payload.Source))
+		if rawSrc != "" && rawSrc != "null" {
+			var srcStr string
+			if json.Unmarshal(head.Payload.Source, &srcStr) == nil {
+				if strings.EqualFold(strings.TrimSpace(srcStr), "exec") {
+					return true
+				}
+			} else {
+				var srcObj map[string]any
+				if json.Unmarshal(head.Payload.Source, &srcObj) == nil {
+					if _, isSubagent := srcObj["subagent"]; isSubagent {
+						return true
+					}
+				}
+			}
 		}
 	}
-	return false
+	return firstUserTurnHasAxonPreamble(lines)
 }
 
 func extractWorkdir(m map[string]any) string {

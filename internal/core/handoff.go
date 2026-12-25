@@ -9,12 +9,16 @@ import (
 	"time"
 )
 
-const maxHandoffEvents = 40
+const (
+	maxHandoffEvents = 40
+	// HandoffHeading is the canonical Markdown heading emitted by CompileHandoff.
+	HandoffHeading = "# Axon Session Handoff"
+)
 
 // CompileHandoff builds a concise Markdown handoff briefing from a session's event history and diff.
 func CompileHandoff(sess Session, events []CanonicalEvent, diff DiffSnapshot, fromWorker, toWorker string) string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "# Axon Session Handoff\n\n")
+	fmt.Fprintf(&b, "%s\n\n", HandoffHeading)
 	fmt.Fprintf(&b, "- **Session ID**: `%s`\n", sess.ID)
 	fmt.Fprintf(&b, "- **Title**: %s\n", sess.Title)
 	fmt.Fprintf(&b, "- **Transition**: `%s` -> `%s`\n", fromWorker, toWorker)

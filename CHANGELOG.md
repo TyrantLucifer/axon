@@ -2,6 +2,10 @@
 
 All notable changes to **Axon** are documented in this file.
 
+## [v0.1.6] - 2026-12-25
+
+- Unify non-external session filtering across all 6 engines (`codex`, `agy`, `claude`, `pi`, `deepseek`, `gemini`) via `importer.IsNonExternalSession` with `(adapter, path, size, mtime)` memoization: skip Antigravity (`agy`) system-only subagent transcripts (fail-open on truncated preamble scans), Claude Code `/subagents/`, flat-uploaded `agent-*.jsonl`, and `isSidechain: true` sidechains, as well as Axon-originated sessions detected strictly on the first decoded user turn (`core.HandoffHeading`, OneMemory index, or preset header) so reviewing Axon source code never triggers false positives.
+
 ## [v0.1.5] - 2026-12-25
 
 - Prevent duplicate/incomplete external session imports when Axon sessions spawn Codex or switch engines: skip Axon-originated (`originator="axon"`), one-shot `codex exec` (`originator="codex_exec"` / `source="exec"`), and internal Codex subagent (`source.subagent`) rollouts during discovery/auto-adopt; tombstone prior engine `NativeSessionID` on `/switch` (preserving adopted external session incremental refreshes); include rolled-over Super `prev_native_session_id` and live in-memory worker handles in dedup; and skip auto-adopting CLI logs spawned inside Axon-managed `worktrees/` or `router/` directories.

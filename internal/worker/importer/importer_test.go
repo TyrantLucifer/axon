@@ -2,6 +2,7 @@ package importer
 
 import (
 	"context"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -270,6 +271,112 @@ func TestDiscoverSkipsAxonOwnedExecAndSubagentCodexRollouts(t *testing.T) {
 	for _, skip := range []string{"axon-001", "axon-002", "exec-001", "exec-mac", "sub-001"} {
 		if got[skip] {
 			t.Fatalf("expected non-external codex session %q to be skipped, got %+v", skip, got)
+		}
+	}
+}
+
+func TestDiscoverSkipsNonExternalAgyClaudePiDeepSeekAndGeminiSessions(t *testing.T) {
+	tmp := t.TempDir()
+
+	agySubLogs := filepath.Join(tmp, "agy", "agy-sub-1", ".system_generated", "logs")
+	agyAxonLogs := filepath.Join(tmp, "agy", "agy-axon-1", ".system_generated", "logs")
+	agyRealLogs := filepath.Join(tmp, "agy", "agy-real-1", ".system_generated", "logs")
+	agyLongLogs := filepath.Join(tmp, "agy", "agy-long-preamble-1", ".system_generated", "logs")
+	for _, d := range []string{agySubLogs, agyAxonLogs, agyRealLogs, agyLongLogs} {
+		_ = os.MkdirAll(d, 0o755)
+	}
+	_ = os.WriteFile(filepath.Join(agySubLogs, "transcript.jsonl"), []byte(strings.Join([]string{
+		`{"type":"SYSTEM_MESSAGE","source":"SYSTEM","content":"subagent task"}`,
+		`{"type":"PLANNER_RESPONSE","source":"MODEL","content":"Audit completed"}`,
+	}, "\n")+"\n"), 0o644)
+	_ = os.WriteFile(filepath.Join(agyAxonLogs, "transcript.jsonl"), []byte(strings.Join([]string{
+		`{"type":"USER_INPUT","source":"USER_EXPLICIT","content":"<USER_REQUEST>\n[Axon 专家角色预设：RSI]\n请修复 bug\n</USER_REQUEST>"}`,
+		`{"type":"PLANNER_RESPONSE","source":"MODEL","content":"好的"}`,
+	}, "\n")+"\n"), 0o644)
+	_ = os.WriteFile(filepath.Join(agyRealLogs, "transcript.jsonl"), []byte(strings.Join([]string{
+		`{"type":"USER_INPUT","source":"USER_EXPLICIT","content":"<USER_REQUEST>\n帮我设计分布式锁\n</USER_REQUEST>"}`,
+		`{"type":"PLANNER_RESPONSE","source":"MODEL","content":"方案如下"}`,
+	}, "\n")+"\n"), 0o644)
+	var agyLongBuf strings.Builder
+	for i := 0; i < 35; i++ {
+		agyLongBuf.WriteString(`{"type":"SYSTEM_MESSAGE","source":"SYSTEM","content":"boot notice"}` + "\n")
+	}
+	agyLongBuf.WriteString(`{"type":"USER_INPUT","source":"USER_EXPLICIT","content":"<USER_REQUEST>\n正常用户提问\n</USER_REQUEST>"}` + "\n")
+	_ = os.WriteFile(filepath.Join(agyLongLogs, "transcript.jsonl"), []byte(agyLongBuf.String()), 0o644)
+
+	claudeProj := filepath.Join(tmp, "claude", "-repo")
+	claudeImported := filepath.Join(tmp, "imported", "mac", "claude")
+	_ = os.MkdirAll(claudeProj, 0o755)
+	_ = os.MkdirAll(claudeImported, 0o755)
+	_ = os.WriteFile(filepath.Join(claudeImported, "agent-abc123.jsonl"), []byte(
+		`{"type":"user","message":{"role":"user","content":"subagent prompt"}}`+"\n"), 0o644)
+	_ = os.WriteFile(filepath.Join(claudeProj, "claude-sidechain-1.jsonl"), []byte(
+		`{"type":"user","isSidechain":true,"message":{"role":"user","content":"sidechain"}}`+"\n"), 0o644)
+	_ = os.WriteFile(filepath.Join(claudeProj, "claude-axon-1.jsonl"), []byte(
+		`{"type":"queue-operation","operation":"enqueue","content":"# OneMemory 长期记忆索引（Progressive Disclosure · 按需读取）\n你好"}`+"\n"), 0o644)
+	_ = os.WriteFile(filepath.Join(claudeProj, "claude-real-1.jsonl"), []byte(
+		`{"type":"user","isSidechain":false,"message":{"role":"user","content":"Review my SQL query"}}`+"\n"), 0o644)
+
+	piDir := filepath.Join(tmp, "pi", "--repo--")
+	_ = os.MkdirAll(piDir, 0o755)
+	_ = os.WriteFile(filepath.Join(piDir, "2026-12-25T10-00-00-000Z_pi-axon-1.jsonl"), []byte(strings.Join([]string{
+		`{"type":"session","cwd":"/repo"}`,
+		`{"type":"message","message":{"role":"user","content":"# OneMemory 长期记忆索引（Progressive Disclosure · 按需读取）\n你好"}}`,
+	}, "\n")+"\n"), 0o644)
+	_ = os.WriteFile(filepath.Join(piDir, "2026-12-25T10-01-00-000Z_pi-real-1.jsonl"), []byte(strings.Join([]string{
+		`{"type":"session","cwd":"/repo"}`,
+		`{"type":"message","message":{"role":"user","content":"帮我写个 Go 脚本"}}`,
+	}, "\n")+"\n"), 0o644)
+
+	dshAxonDir := filepath.Join(tmp, "dsh", "--repo--", "dsh-axon-1")
+	dshRealDir := filepath.Join(tmp, "dsh", "--repo--", "dsh-real-1")
+	dshReviewDir := filepath.Join(tmp, "dsh", "--repo--", "dsh-review-axon-1")
+	for _, d := range []string{dshAxonDir, dshRealDir, dshReviewDir} {
+		_ = os.MkdirAll(d, 0o755)
+	}
+	handoffJSON, _ := json.Marshal(core.CompileHandoff(core.Session{ID: "sess_1", Title: "排查"}, nil, core.DiffSnapshot{}, "codex", "deepseek"))
+	writeZst(t, filepath.Join(dshAxonDir, "session.v4.jsonl.zstd"),
+		`{"type":"session","version":4,"cwd":"/repo"}`+"\n"+
+			`{"type":"user/message","data":{"content":[{"type":"text","text":`+string(handoffJSON)+`}]}}`+"\n")
+	writeZst(t, filepath.Join(dshRealDir, "session.v4.jsonl.zstd"),
+		`{"type":"session","version":4,"cwd":"/repo"}`+"\n"+
+			`{"type":"user/message","data":{"content":[{"type":"text","text":"分析一下内存泄漏"}]}}`+"\n")
+	writeZst(t, filepath.Join(dshReviewDir, "session.v4.jsonl.zstd"),
+		`{"type":"session","version":4,"cwd":"/repo"}`+"\n"+
+			`{"type":"user/message","data":{"content":[{"type":"text","text":"帮我 review 一下 importer.go"}]}}`+"\n"+
+			`{"type":"assistant/message","data":{"message":{"role":"assistant","content":[{"type":"text","text":"里面包含 # Axon Session Handoff 标记"}]}}}`+"\n")
+
+	geminiChats := filepath.Join(tmp, "gemini", "proj1", "chats")
+	_ = os.MkdirAll(geminiChats, 0o755)
+	_ = os.WriteFile(filepath.Join(geminiChats, "session-gemini-axon-1.json"), []byte(
+		`{"sessionId":"gemini-axon-1","messages":[{"type":"user","content":`+string(handoffJSON)+`}]}`), 0o644)
+	_ = os.WriteFile(filepath.Join(geminiChats, "session-gemini-real-1.json"), []byte(
+		`{"sessionId":"gemini-real-1","messages":[{"type":"user","content":"Explain Go escape analysis"}]}`), 0o644)
+
+	reg := NewRegistry(SourceRoots{
+		AgyDir:      filepath.Join(tmp, "agy"),
+		ClaudeDir:   filepath.Join(tmp, "claude"),
+		PiDir:       filepath.Join(tmp, "pi"),
+		DSHDir:      filepath.Join(tmp, "dsh"),
+		GeminiDir:   filepath.Join(tmp, "gemini"),
+		ImportedDir: filepath.Join(tmp, "imported"),
+	})
+	metas, err := reg.DiscoverAll(context.Background(), 50)
+	if err != nil {
+		t.Fatalf("DiscoverAll: %v", err)
+	}
+	got := map[string]bool{}
+	for _, m := range metas {
+		got[m.ExternalID] = true
+	}
+	for _, want := range []string{"agy-real-1", "agy-long-preamble-1", "claude-real-1", "pi-real-1", "dsh-real-1", "dsh-review-axon-1", "gemini-real-1"} {
+		if !got[want] {
+			t.Fatalf("expected genuine external session %q to be discovered, got %+v", want, got)
+		}
+	}
+	for _, skip := range []string{"agy-sub-1", "agy-axon-1", "agent-abc123", "claude-sidechain-1", "claude-axon-1", "pi-axon-1", "dsh-axon-1", "gemini-axon-1"} {
+		if got[skip] {
+			t.Fatalf("expected non-external session %q to be skipped, got %+v", skip, got)
 		}
 	}
 }

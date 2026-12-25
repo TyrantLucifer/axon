@@ -754,6 +754,31 @@ func TestSwitchWorkerAndManagedWorkdirPreventDuplicateExternalImports(t *testing
 	if !foundAppended {
 		t.Fatalf("expected incremental refresh on switched adopted external session, got %d events", len(evs))
 	}
+
+	// Regression: UploadExternalSessions(autoAdopt=true) skips agy/claude subagent logs across engines.
+	agySubRaw := strings.Join([]string{
+		`{"type":"SYSTEM_MESSAGE","source":"SYSTEM","created_at":"2026-12-25T11:00:00Z","content":"subagent prompt"}`,
+		`{"type":"PLANNER_RESPONSE","source":"MODEL","created_at":"2026-12-25T11:00:05Z","content":"Audit completed"}`,
+	}, "\n") + "\n"
+	upAgy, err := mgr.UploadExternalSessions(ctx, "mac", "agy", []surface.UploadedExternalFile{
+		{FileName: "sub-uuid-001__transcript.jsonl", Data: []byte(agySubRaw)},
+	}, true, "")
+	if err != nil {
+		t.Fatalf("UploadExternalSessions agy subagent: %v", err)
+	}
+	if len(upAgy.Adopted) != 0 {
+		t.Fatalf("expected agy subagent upload not to be auto-adopted, got %+v", upAgy.Adopted)
+	}
+	claudeSubRaw := `{"type":"user","isSidechain":true,"timestamp":"2026-12-25T11:01:00Z","message":{"role":"user","content":"subagent task"}}` + "\n"
+	upClaude, err := mgr.UploadExternalSessions(ctx, "mac", "claude", []surface.UploadedExternalFile{
+		{FileName: "agent-deadbeef.jsonl", Data: []byte(claudeSubRaw)},
+	}, true, "")
+	if err != nil {
+		t.Fatalf("UploadExternalSessions claude subagent: %v", err)
+	}
+	if len(upClaude.Adopted) != 0 {
+		t.Fatalf("expected claude subagent upload not to be auto-adopted, got %+v", upClaude.Adopted)
+	}
 }
 
 type staticNativeMockHandle struct {

@@ -684,12 +684,12 @@ func (m *Manager) UploadExternalSessions(ctx context.Context, sourceHost, adapte
 					res.Adopted = append(res.Adopted, updated)
 				}
 			} else if autoAdopt {
-				// Respect user-deleted tombstone and skip non-external Codex rollouts
-				// (originator=axon, codex_exec, or internal subagent threads).
+				// Respect user-deleted tombstone and skip non-external logs across all engines
+				// (Axon-originated, codex_exec, agy/claude/codex internal subagent threads).
 				if m.store.IsExternalKeyDismissed(ctx, externalKey) {
 					continue
 				}
-				if strings.EqualFold(adapter, "codex") && importer.IsNonExternalCodexSession(destPath) {
+				if importer.IsNonExternalSession(adapter, destPath) {
 					continue
 				}
 				sess, isNew, aErr := m.adoptExternalSessionInternal(ctx, adapter, extID, destPath, sourceHost, false)

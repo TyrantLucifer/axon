@@ -563,8 +563,8 @@ func (m *Manager) SyncCloudExternalSessions(ctx context.Context, force bool) (co
 			continue
 		}
 
-		// Never auto-adopt Axon-originated, internal subagent, or one-shot `codex exec` rollouts.
-		if strings.EqualFold(meta.AdapterName, "codex") && importer.IsNonExternalCodexSession(meta.SourcePath) {
+		// Never auto-adopt Axon-originated, internal subagent, or non-interactive exec logs across any engine.
+		if importer.IsNonExternalSession(meta.AdapterName, meta.SourcePath) {
 			res.Skipped++
 			continue
 		}
