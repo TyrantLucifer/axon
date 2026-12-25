@@ -99,6 +99,14 @@ type feishuSessionReplyCtx struct {
 	IsDM       bool
 }
 
+type decisionCardTarget struct {
+	SessionID string
+	CardMsgID string
+	ChatID    string
+	InTopic   bool
+	IsDM      bool
+}
+
 type autoReplyTarget struct {
 	RequestID          string
 	SessionID          string
@@ -221,6 +229,7 @@ type Surface struct {
 	deltaBuf               map[string]*strings.Builder
 	activeTurns            map[string]*liveTurnState          // session_id -> currently streaming Feishu Card 2.0
 	decisionCardMsg        map[string]string                  // decision_id -> feishu card message_id
+	decisionCardTargets    map[string]decisionCardTarget      // decision_id -> exact feishu reply target for this decision card
 	msgToDecision          map[string]string                  // feishu card message_id -> decision_id
 	batchCardMsg           map[string]batchCardBinding        // batch_id -> live in-place progress card message_id
 	autoReplyQueue         map[string][]autoReplyTarget       // session_id -> FIFO kickoff targets for /axon & auto-alert turns
@@ -251,6 +260,7 @@ func NewSurface(client Messenger, ownerOpenID string) *Surface {
 		deltaBuf:             make(map[string]*strings.Builder),
 		activeTurns:          make(map[string]*liveTurnState),
 		decisionCardMsg:      make(map[string]string),
+		decisionCardTargets:  make(map[string]decisionCardTarget),
 		msgToDecision:        make(map[string]string),
 		batchCardMsg:         make(map[string]batchCardBinding),
 		autoReplyQueue:       make(map[string][]autoReplyTarget),
@@ -265,6 +275,50 @@ func (s *Surface) Name() string { return "feishu" }
 
 func (s *Surface) nextRequestID() string {
 	return fmt.Sprintf("req_%d_%d", time.Now().UnixNano(), s.reqSeq.Add(1))
+}
+
+func (s *Surface) queueDecisionReplyTarget(sessionID, reqID, cardMsgID, chatID, threadID string, inTopic, isDM bool) {
+	sessionID = strings.TrimSpace(sessionID)
+	reqID = strings.TrimSpace(reqID)
+	cardMsgID = strings.TrimSpace(cardMsgID)
+	if sessionID == "" || reqID == "" || cardMsgID == "" {
+		return
+	}
+	s.mu.Lock()
+	q := s.pendingQueued[sessionID]
+	if len(q) >= 32 {
+		q = q[len(q)-31:]
+	}
+	s.pendingQueued[sessionID] = append(q, pendingQueuedCard{
+		RequestID: reqID,
+		ChatID:    strings.TrimSpace(chatID),
+		ReplyTo:   cardMsgID,
+		ThreadID:  strings.TrimSpace(threadID),
+		InTopic:   inTopic,
+		IsDM:      isDM,
+	})
+	s.mu.Unlock()
+}
+
+func (s *Surface) removePendingQueuedByRequestID(sessionID, reqID string) {
+	sessionID = strings.TrimSpace(sessionID)
+	reqID = strings.TrimSpace(reqID)
+	if sessionID == "" || reqID == "" {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	list := s.pendingQueued[sessionID]
+	for i := range list {
+		if list[i].RequestID == reqID {
+			if len(list) == 1 {
+				delete(s.pendingQueued, sessionID)
+			} else {
+				s.pendingQueued[sessionID] = append(list[:i], list[i+1:]...)
+			}
+			return
+		}
+	}
 }
 
 // InFlightDeliveries reports the number of in-flight Feishu card patches,
@@ -424,9 +478,9 @@ func (s *Surface) loadOrMigrateSessionBindings(ctx context.Context, sbs SessionB
 						s.rootToSession[r.key] = r.sessionID
 						s.sessionToMsg[r.sessionID] = r.key
 						existing := s.sessionReply[r.sessionID]
-						if existing.ReplyTo == "" {
-							existing.ReplyTo = r.key
-						}
+						// Rows arrive ordered oldest -> newest; always advance ReplyTo to the latest binding
+						// so restarted persistent sessions (like Super) never get stuck on an ancient thread.
+						existing.ReplyTo = r.key
 						if r.publicMode {
 							existing.PublicMode = true
 							existing.InTopic = true

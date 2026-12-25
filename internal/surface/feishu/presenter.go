@@ -181,14 +181,32 @@ func (s *Surface) pushDecisionCardToFeishu(ctx context.Context, card core.Decisi
 			return
 		}
 		if cardMsgID != "" {
-			s.mu.Lock()
-			s.decisionCardMsg[card.ID] = cardMsgID
-			s.msgToDecision[cardMsgID] = card.ID
-			s.mu.Unlock()
 			chatID := ""
+			isDM := receiveType == "open_id"
 			if receiveType == "chat_id" {
 				chatID = receiveID
 			}
+			inTopic := !isDM && chatID != ""
+			s.mu.Lock()
+			s.decisionCardMsg[card.ID] = cardMsgID
+			s.decisionCardTargets[card.ID] = decisionCardTarget{
+				SessionID: card.SessionID,
+				CardMsgID: cardMsgID,
+				ChatID:    chatID,
+				InTopic:   inTopic,
+				IsDM:      isDM,
+			}
+			s.msgToDecision[cardMsgID] = card.ID
+			if existing, exists := s.sessionReply[card.SessionID]; !exists || !existing.PublicMode {
+				s.sessionReply[card.SessionID] = feishuSessionReplyCtx{
+					ChatID:     chatID,
+					ReplyTo:    cardMsgID,
+					InTopic:    inTopic,
+					PublicMode: false,
+					IsDM:       isDM,
+				}
+			}
+			s.mu.Unlock()
 			s.bindThread(ctx, chatID, cardMsgID, "", cardMsgID, card.SessionID, "")
 		}
 		return
@@ -590,11 +608,14 @@ func (s *Surface) forwardBusEvents(ctx context.Context, ch <-chan core.Canonical
 			}
 			if ev.Type == core.EventDecisionUpdated {
 				var card core.DecisionCard
-				if json.Unmarshal(ev.Payload, &card) == nil && card.ID != "" && hasInteractive {
-					s.mu.RLock()
+				if json.Unmarshal(ev.Payload, &card) == nil && card.ID != "" {
+					s.mu.Lock()
 					cardMsgID := s.decisionCardMsg[card.ID]
-					s.mu.RUnlock()
-					if cardMsgID != "" {
+					if cardMsgID != "" && card.State != core.DecisionStatePending && card.State != core.DecisionStateReceded {
+						delete(s.msgToDecision, cardMsgID)
+					}
+					s.mu.Unlock()
+					if hasInteractive && cardMsgID != "" {
 						patcher.Enqueue(cardPatchJob{
 							sessionID: card.SessionID,
 							messageID: cardMsgID,
@@ -791,6 +812,19 @@ func (s *Surface) ensureLiveTurn(ctx context.Context, sessionID, requestID strin
 		}
 	}
 
+	if pCard == nil && autoTgt == nil && strings.HasPrefix(reqID, "dec_pick:") {
+		decisionID := strings.TrimPrefix(reqID, "dec_pick:")
+		if dt, ok := s.decisionCardTargets[decisionID]; ok && dt.CardMsgID != "" {
+			pCard = &pendingQueuedCard{
+				RequestID: reqID,
+				ChatID:    dt.ChatID,
+				ReplyTo:   dt.CardMsgID,
+				InTopic:   dt.InTopic,
+				IsDM:      dt.IsDM,
+			}
+		}
+	}
+
 	replyCtx, hasReplyCtx := s.sessionReply[sessionID]
 	replyTo := s.sessionToMsg[sessionID]
 	traceMode := normalizePublicGroupTraceMode(s.publicGroupTraceMode)
@@ -871,7 +905,14 @@ func (s *Surface) ensureLiveTurn(ctx context.Context, sessionID, requestID strin
 	isDM := false
 	chatID := ""
 	threadID := ""
-	if autoTgt != nil && autoTgt.WorkspaceCardMsgID != "" {
+	if pCard != nil && pCard.ReplyTo != "" {
+		targetMsg = pCard.ReplyTo
+		inTopic = pCard.InTopic
+		isDM = pCard.IsDM
+		chatID = pCard.ChatID
+		threadID = pCard.ThreadID
+		newTurn.PublicMode = pCard.PublicMode
+	} else if autoTgt != nil && autoTgt.WorkspaceCardMsgID != "" {
 		targetMsg = autoTgt.WorkspaceCardMsgID
 		inTopic = true
 		chatID = autoTgt.WorkspaceChatID
@@ -882,6 +923,28 @@ func (s *Surface) ensureLiveTurn(ctx context.Context, sessionID, requestID strin
 		chatID = replyCtx.ChatID
 		threadID = replyCtx.ThreadID
 		newTurn.PublicMode = replyCtx.PublicMode || s.isThreadPublicKeys(targetMsg, threadID)
+	}
+	// Cold-restart recovery: if targetMsg came from feishu_session_bindings without ChatID,
+	// hydrate ChatID/InTopic from feishu_thread_bindings so completion notifications never
+	// misclassify a workspace topic group turn as DM.
+	if targetMsg != "" && chatID == "" && !isDM {
+		if st := s.getBindingStore(); st != nil {
+			if tb, ok, _ := st.GetFeishuThreadBinding(ctx, "msg:"+targetMsg); ok && strings.TrimSpace(tb.ChatID) != "" {
+				chatID = strings.TrimSpace(tb.ChatID)
+				if tb.ThreadID != "" && threadID == "" {
+					threadID = tb.ThreadID
+				}
+				if _, isTopic := s.detectWorkspace(ctx, chatID, ""); isTopic {
+					inTopic = true
+				} else {
+					s.mu.RLock()
+					if s.chatModes[chatID] == "topic" {
+						inTopic = true
+					}
+					s.mu.RUnlock()
+				}
+			}
+		}
 	}
 	if !newTurn.PublicMode && targetMsg != "" && s.isThreadPublicKeys(targetMsg, threadID) {
 		newTurn.PublicMode = true

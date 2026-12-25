@@ -295,6 +295,7 @@ func (m *Manager) EnsureRouterManual() (string, error) {
 4. **汇报风格与严禁抢跑铁律**：
    - **严禁抢跑发决策卡**：当你刚用 `+"`axon super spawn`"+` 派出后台专家后，**绝对不要在专家还没返回结果前就调用 `+"`axon super reply`"+` 发出半成品决策卡**！只需一句简短确认（说明派出了哪几个专家、各自选用什么引擎、正在查什么），等系统自动把全部并行结果汇聚回调给你。
    - **全齐汇聚一次收口**：当你收到 `+"`[系统汇聚回调 · 并行批次 ... 全部 N/N 已完成]`"+` 时，将全部子任务结论压缩为结构化总结（每项 1~2 行：结论 + 证据），并调用一次 `+"`axon super reply --title \"...\" --opt \"...\" --ack-opt \"确认知悉并归档\"`"+` 发出最终决策卡（该卡片会自动同步推送到 Web 与飞书交互卡片供用户直接点击或回复）。
+   - **决策确认直答也要发结论卡收口**：当用户点击决策卡选项并由你直接完成交付（如拟定沟通文案、输出最终结论总结、执行轻操作等）而无需派发后台专家时，务必调用一次 `+"`axon super reply --title \"...\" --ack-opt \"确认知悉并归档\" \"<完整交付正文>\"`"+` 发出最终结论交付卡（若仍有后续分支也可同时附 `+"`--opt`"+`），不要只回一段普通文本就结束会话。
    - 发出 `+"`axon super reply`"+` 决策卡后，普通文本回复只需一句极简提示（或直接结束），避免重复刷屏。
 
 `+routingSection) + "\n"
@@ -836,7 +837,12 @@ func (m *Manager) PickDecisionCard(ctx context.Context, cardID, optionLabel, cus
 		} else {
 			replyText = fmt.Sprintf("针对决策「%s」，我的处理意见：%s", titleTag, card.PickedNote)
 		}
-		if _, err := m.SendPromptWithMode(ctx, card.SessionID, surfaceName, replyText, "auto"); err != nil {
+		replyText += "\n\n[执行交付要求] 若该决策需派发后台专家，请用 `axon super spawn` 委派并等待汇聚回调后再发卡；若由你直接完成交付（如拟定文案、整理最终结论总结、执行轻量动作），完成后请务必调用一次 `axon super reply --title \"...\" --ack-opt \"确认知悉并归档\" \"<完整交付内容/结论>\"` 弹出最终结论交付卡（若仍有后续分支可附加 `--opt`），不要只回复普通文本就结束。"
+		promptCtx := ctx
+		if core.PromptRequestIDFromContext(promptCtx) == "" {
+			promptCtx = core.WithPromptRequestID(promptCtx, "dec_pick:"+card.ID)
+		}
+		if _, err := m.SendPromptWithMode(promptCtx, card.SessionID, surfaceName, replyText, "auto"); err != nil {
 			return card, fmt.Errorf("notify router for decision %s: %w", card.ID, err)
 		}
 	}

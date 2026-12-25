@@ -1527,22 +1527,55 @@ func buildBatchProgressCard(batchID string, done, total, failed int, items []bat
 
 func buildDecisionCard(card core.DecisionCard) map[string]any {
 	isCheck := card.Kind == core.DecisionKindCheck
+	isDeliveryCard := !isCheck && len(card.Options) > 0
+	if isDeliveryCard {
+		for _, opt := range card.Options {
+			if core.ResolveDecisionOptionEffect(opt) != core.DecisionEffectAck {
+				isDeliveryCard = false
+				break
+			}
+		}
+	}
+
 	template := "indigo"
 	badge := "待决"
 	titlePrefix := "⚡ 待决事项："
+	sub := "中枢主脑 · Axon Core 汇总交付 — 直接点击下方按钮或在本卡话题回复补充意见"
 	if isCheck {
 		template = "orange"
 		badge = "必确"
 		titlePrefix = "☑️ 必确清单："
+	} else if isDeliveryCard {
+		template = "wathet"
+		badge = "结论交付"
+		titlePrefix = "📋 结论交付："
+		sub = "中枢主脑 · Axon Core 执行交付 — 查阅后可点击下方按钮一键归档，或直接在此卡片话题追问"
 	}
-	sub := "中枢主脑 · Axon Core 汇总交付 — 直接点击下方按钮或在本卡话题回复补充意见"
 
 	switch card.State {
 	case core.DecisionStatePicked, core.DecisionStateCustom:
 		template = "green"
 		badge = "已确认"
 		titlePrefix = "✅ 已确认决策："
-		if card.PickedOption != "" {
+		pickedAck := false
+		if card.PickedOption != "" && strings.TrimSpace(card.PickedNote) == "" {
+			matched := core.DecisionOption{Label: card.PickedOption}
+			for _, opt := range card.Options {
+				if strings.EqualFold(strings.TrimSpace(opt.Label), strings.TrimSpace(card.PickedOption)) ||
+					(opt.Key != "" && strings.EqualFold(strings.TrimSpace(opt.Key), strings.TrimSpace(card.PickedOption))) {
+					matched = opt
+					break
+				}
+			}
+			pickedAck = core.ResolveDecisionOptionEffect(matched) == core.DecisionEffectAck
+		}
+		if pickedAck {
+			badge = "已归档"
+			if isDeliveryCard {
+				titlePrefix = "✅ 已归档结论："
+			}
+			sub = "已确认归档「" + card.PickedOption + "」"
+		} else if card.PickedOption != "" {
 			sub = "已选择「" + card.PickedOption + "」，中枢主脑已继续推进"
 		} else {
 			sub = "已收到你的补充处理意见，中枢主脑已继续推进"

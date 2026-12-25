@@ -185,14 +185,42 @@ func (s *Surface) HandleIncomingMessage(ctx context.Context, ev lark.MessageEven
 				PickDecisionCard(ctx context.Context, cardID, optionLabel, customNote, surfaceName string, notifyRouter bool) (core.DecisionCard, error)
 			}
 			if dp, ok := s.ctrl.(decisionPicker); ok {
-				if updated, rErr := dp.PickDecisionCard(ctx, boundDecisionID, "", text, "feishu", true); rErr == nil {
-					if hasInteractive && boundCardMsgID != "" {
-						_ = im.PatchCard(ctx, boundCardMsgID, buildDecisionCard(updated))
+				s.mu.RLock()
+				boundSessionID := s.decisionCardTargets[boundDecisionID].SessionID
+				if boundSessionID == "" && boundCardMsgID != "" {
+					boundSessionID = s.rootToSession[boundCardMsgID]
+				}
+				s.mu.RUnlock()
+				reqID := s.nextRequestID()
+				promptCtx := core.WithPromptRequestID(ctx, reqID)
+				s.queueDecisionReplyTarget(boundSessionID, reqID, boundCardMsgID, ev.ChatID, ev.ThreadID, replyInThread, ev.ChatType == "p2p")
+
+				beforeCall := time.Now().UTC()
+				if updated, rErr := dp.PickDecisionCard(promptCtx, boundDecisionID, "", text, "feishu", true); rErr == nil {
+					if boundCardMsgID != "" && updated.State != core.DecisionStatePending && updated.State != core.DecisionStateReceded {
+						s.mu.Lock()
+						delete(s.msgToDecision, boundCardMsgID)
+						s.mu.Unlock()
 					}
-					_, _ = s.client.ReplyText(ctx, "bot", replyTo,
-						fmt.Sprintf("✅ 已将你的补充意见精确绑定至决策卡「%s」，中枢主脑已开始按此推进。", truncateStr(updated.Title, 32)),
-						replyInThread)
-					return
+					alreadySettled := updated.State != core.DecisionStateCustom ||
+						strings.TrimSpace(updated.PickedNote) != strings.TrimSpace(text) ||
+						(updated.ResolvedAt != nil && updated.ResolvedAt.Before(beforeCall))
+					if alreadySettled {
+						// Decision was already settled earlier (e.g. via Web UI or button click);
+						// clean up the pre-registered target and fall through to normal thread routing
+						// so the user's follow-up message is never silently dropped.
+						s.removePendingQueuedByRequestID(boundSessionID, reqID)
+					} else {
+						if hasInteractive && boundCardMsgID != "" {
+							_ = im.PatchCard(ctx, boundCardMsgID, buildDecisionCard(updated))
+						}
+						_, _ = s.client.ReplyText(ctx, "bot", replyTo,
+							fmt.Sprintf("✅ 已将你的补充意见精确绑定至决策卡「%s」，中枢主脑已开始按此推进。", truncateStr(updated.Title, 32)),
+							replyInThread)
+						return
+					}
+				} else {
+					s.removePendingQueuedByRequestID(boundSessionID, reqID)
 				}
 			}
 		}

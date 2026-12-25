@@ -171,16 +171,21 @@ func deriveMissionTitle(triggerText string, dlgs []core.SuperMissionDelegation, 
 }
 
 type missionTurnBucket struct {
-	missionID      string
-	triggerSeq     uint64
-	triggerSurface string
-	triggerText    string
-	startedAt      time.Time
-	endedAt        time.Time
-	assistantReply string
-	followUpTexts  []struct {
-		at   time.Time
-		text string
+	missionID            string
+	triggerSeq           uint64
+	triggerSurface       string
+	triggerText          string
+	startedAt            time.Time
+	endedAt              time.Time
+	assistantReply       string
+	replyTurnAt          time.Time
+	replyEmittedDecision bool
+	followUpTexts        []struct {
+		at              time.Time
+		text            string
+		reply           string
+		replyAt         time.Time
+		emittedDecision bool
 	}
 	fanInTimes []struct {
 		at     time.Time
@@ -218,13 +223,14 @@ func (m *Manager) BuildSuperMissionTimeline(ctx context.Context, sessionID strin
 
 	// 1. Parse raw Super events into raw turn spans (separating true user triggers from internal super_callback fan-ins).
 	type rawTurn struct {
-		seq            uint64
-		surface        string
-		text           string
-		at             time.Time
-		endAt          time.Time
-		assistantReply string
-		isCallback     bool
+		seq             uint64
+		surface         string
+		text            string
+		at              time.Time
+		endAt           time.Time
+		assistantReply  string
+		isCallback      bool
+		emittedDecision bool
 	}
 	var turns []rawTurn
 	var curTurn *rawTurn
@@ -284,6 +290,13 @@ func (m *Manager) BuildSuperMissionTimeline(ctx context.Context, sessionID strin
 			if curTurn != nil && ev.Timestamp.After(curTurn.endAt) {
 				curTurn.endAt = ev.Timestamp
 			}
+		case core.EventDecisionCard:
+			if curTurn != nil {
+				curTurn.emittedDecision = true
+				if ev.Timestamp.After(curTurn.endAt) {
+					curTurn.endAt = ev.Timestamp
+				}
+			}
 		default:
 			if curTurn != nil && ev.Timestamp.After(curTurn.endAt) {
 				curTurn.endAt = ev.Timestamp
@@ -338,6 +351,8 @@ func (m *Manager) BuildSuperMissionTimeline(ctx context.Context, sessionID strin
 				}{at: t.at, detail: truncateRunes(firstLine, 120)})
 				if t.assistantReply != "" {
 					b.assistantReply = t.assistantReply
+					b.replyTurnAt = t.at
+					b.replyEmittedDecision = t.emittedDecision
 				}
 				if t.endAt.After(b.endedAt) {
 					b.endedAt = t.endAt
@@ -382,11 +397,22 @@ func (m *Manager) BuildSuperMissionTimeline(ctx context.Context, sessionID strin
 
 		if mergeTarget != nil {
 			mergeTarget.followUpTexts = append(mergeTarget.followUpTexts, struct {
-				at   time.Time
-				text string
-			}{at: t.at, text: cleanTriggerPreview(t.text)})
+				at              time.Time
+				text            string
+				reply           string
+				replyAt         time.Time
+				emittedDecision bool
+			}{
+				at:              t.at,
+				text:            cleanTriggerPreview(t.text),
+				reply:           t.assistantReply,
+				replyAt:         t.endAt,
+				emittedDecision: t.emittedDecision,
+			})
 			if t.assistantReply != "" {
 				mergeTarget.assistantReply = t.assistantReply
+				mergeTarget.replyTurnAt = t.at
+				mergeTarget.replyEmittedDecision = t.emittedDecision
 			}
 			if t.endAt.After(mergeTarget.endedAt) {
 				mergeTarget.endedAt = t.endAt
@@ -399,13 +425,15 @@ func (m *Manager) BuildSuperMissionTimeline(ctx context.Context, sessionID strin
 			mid = fmt.Sprintf("mis_%d", t.at.Unix())
 		}
 		nb := &missionTurnBucket{
-			missionID:      mid,
-			triggerSeq:     t.seq,
-			triggerSurface: t.surface,
-			triggerText:    t.text,
-			startedAt:      t.at,
-			endedAt:        t.endAt,
-			assistantReply: t.assistantReply,
+			missionID:            mid,
+			triggerSeq:           t.seq,
+			triggerSurface:       t.surface,
+			triggerText:          t.text,
+			startedAt:            t.at,
+			endedAt:              t.endAt,
+			assistantReply:       t.assistantReply,
+			replyTurnAt:          t.at,
+			replyEmittedDecision: t.emittedDecision,
 		}
 		buckets = append(buckets, nb)
 		byID[mid] = nb
@@ -548,13 +576,24 @@ func (m *Manager) BuildSuperMissionTimeline(ctx context.Context, sessionID strin
 			status = "resolved"
 		}
 
-		// Pick the sharpest Executive Conclusion (latest decision summary > final assistant reply > latest completed expert conclusion).
+		// Pick the sharpest Executive Conclusion:
+		// If a subsequent non-decision turn produced a direct reply AFTER the latest resolved decision card
+		// (e.g. user clicked a decision option and the Super Brain delivered drafts/conclusions directly),
+		// surface that latest reply instead of hiding it behind the older decision summary.
 		conclusion := ""
 		if len(b.decisions) > 0 {
-			conclusion = strings.TrimSpace(b.decisions[len(b.decisions)-1].Summary)
+			latestDec := b.decisions[len(b.decisions)-1]
+			if strings.TrimSpace(b.assistantReply) != "" &&
+				latestDec.State != core.DecisionStatePending &&
+				!b.replyEmittedDecision &&
+				b.replyTurnAt.After(latestDec.CreatedAt) {
+				conclusion = truncateRunes(strings.TrimSpace(b.assistantReply), 1200)
+			} else {
+				conclusion = strings.TrimSpace(latestDec.Summary)
+			}
 		}
 		if conclusion == "" && strings.TrimSpace(b.assistantReply) != "" {
-			conclusion = truncateRunes(strings.TrimSpace(b.assistantReply), 700)
+			conclusion = truncateRunes(strings.TrimSpace(b.assistantReply), 1200)
 		}
 		if conclusion == "" {
 			for i := len(b.delegations) - 1; i >= 0; i-- {
@@ -619,6 +658,19 @@ func (m *Manager) BuildSuperMissionTimeline(ctx context.Context, sessionID strin
 				Detail: truncateRunes(fu.text, 160),
 				Status: "completed",
 			})
+			if strings.TrimSpace(fu.reply) != "" && !fu.emittedDecision {
+				replyAt := fu.replyAt
+				if replyAt.IsZero() {
+					replyAt = fu.at
+				}
+				steps = append(steps, core.SuperMissionStep{
+					Time:   replyAt,
+					Kind:   "reply",
+					Label:  "中枢主脑执行回复",
+					Detail: truncateRunes(fu.reply, 240),
+					Status: "completed",
+				})
+			}
 		}
 		for _, dc := range b.decisions {
 			st := "pending"

@@ -209,7 +209,8 @@ func (f *fakeCtrl) ListMemory(_ context.Context, _ string) ([]surface.MemoryNote
 }
 func (f *fakeCtrl) UpsertMemory(_ context.Context, _, _ string) error { return nil }
 func (f *fakeCtrl) ListWorkers() []surface.WorkerInfo                 { return nil }
-func (f *fakeCtrl) PickDecisionCard(_ context.Context, cardID, optionLabel, customNote, _ string, _ bool) (core.DecisionCard, error) {
+func (f *fakeCtrl) PickDecisionCard(ctx context.Context, cardID, optionLabel, customNote, _ string, _ bool) (core.DecisionCard, error) {
+	f.lastRequestID = core.PromptRequestIDFromContext(ctx)
 	c := f.decisions[cardID]
 	if c.ID == "" {
 		c = core.DecisionCard{ID: cardID, Title: "默认决策"}
@@ -814,18 +815,25 @@ func TestFeishuDecisionCardPushButtonThreadReplyAndCrossSurfaceSync(t *testing.T
 		t.Fatalf("expected PickDecisionCard called with option, got %v", ctrl.pickedDecisions)
 	}
 
-	// 3. Direct thread reply under the pushed card message resolves THAT exact decision with custom note.
+	// 3. Direct thread reply under a pending pushed card message resolves THAT exact decision with custom note.
+	card2 := card
+	card2.ID = "dec_test_2"
+	ctrl.decisions[card2.ID] = card2
+	surf.mu.Lock()
+	surf.decisionCardMsg[card2.ID] = "om_card_sent_2"
+	surf.msgToDecision["om_card_sent_2"] = card2.ID
+	surf.mu.Unlock()
 	surf.HandleIncomingMessage(ctx, lark.MessageEvent{
 		ChatID:    "oc_dm",
 		ChatType:  "p2p",
 		SenderID:  "ou_owner",
-		RootID:    "om_card_sent",
-		ParentID:  "om_card_sent",
+		RootID:    "om_card_sent_2",
+		ParentID:  "om_card_sent_2",
 		MessageID: "om_user_custom_1",
 		Content:   "先灰度 10% 观察 1 小时",
 	})
 	if len(ctrl.pickedDecisions) != 2 || !strings.Contains(ctrl.pickedDecisions[1], "先灰度 10% 观察 1 小时") {
-		t.Fatalf("expected thread reply under decision card to bind custom note, got %v", ctrl.pickedDecisions)
+		t.Fatalf("expected thread reply under pending decision card to bind custom note, got %v", ctrl.pickedDecisions)
 	}
 
 	// 4. Cross-surface EventDecisionUpdated patches the existing Feishu card in-place.
@@ -2568,5 +2576,299 @@ func TestCoworkerGroupMentionForcesBotCardAndMenuControlPanel(t *testing.T) {
 	msg.mu.Unlock()
 	if !strings.Contains(string(rawCard), "Axon 飞书控制台") || !strings.Contains(string(rawCard), "open_sessions") || !strings.Contains(string(rawCard), "open_engine") {
 		t.Fatalf("expected /menu control panel card with quick action buttons, got %s", string(rawCard))
+	}
+}
+
+type fakeDecisionBindingStore struct {
+	workspaces []core.FeishuWorkspace
+	rows       []struct {
+		kind, key, sid string
+		pub            bool
+	}
+	threads map[string]core.FeishuThreadBinding
+}
+
+func (f *fakeDecisionBindingStore) UpsertFeishuWorkspace(_ context.Context, ws core.FeishuWorkspace) (core.FeishuWorkspace, error) {
+	f.workspaces = append(f.workspaces, ws)
+	return ws, nil
+}
+func (f *fakeDecisionBindingStore) ListFeishuWorkspaces(_ context.Context) ([]core.FeishuWorkspace, error) {
+	return f.workspaces, nil
+}
+func (f *fakeDecisionBindingStore) GetFeishuWorkspace(_ context.Context, chatID string) (core.FeishuWorkspace, bool, error) {
+	for _, ws := range f.workspaces {
+		if ws.ChatID == chatID {
+			return ws, true, nil
+		}
+	}
+	return core.FeishuWorkspace{}, false, nil
+}
+func (f *fakeDecisionBindingStore) GetFeishuWorkspaceByProject(_ context.Context, _ string) (core.FeishuWorkspace, bool, error) {
+	return core.FeishuWorkspace{}, false, nil
+}
+func (f *fakeDecisionBindingStore) DeleteFeishuWorkspace(_ context.Context, _ string) error {
+	return nil
+}
+func (f *fakeDecisionBindingStore) UpsertFeishuThreadBinding(_ context.Context, b core.FeishuThreadBinding) error {
+	if f.threads == nil {
+		f.threads = make(map[string]core.FeishuThreadBinding)
+	}
+	f.threads[b.BindKey] = b
+	return nil
+}
+func (f *fakeDecisionBindingStore) GetFeishuThreadBinding(_ context.Context, bindKey string) (core.FeishuThreadBinding, bool, error) {
+	b, ok := f.threads[bindKey]
+	return b, ok, nil
+}
+func (f *fakeDecisionBindingStore) SaveFeishuSessionBinding(_ context.Context, kind, key, sid string, pub bool) error {
+	f.rows = append(f.rows, struct {
+		kind, key, sid string
+		pub            bool
+	}{kind: kind, key: key, sid: sid, pub: pub})
+	return nil
+}
+func (f *fakeDecisionBindingStore) ListFeishuSessionBindings(_ context.Context, fn func(kind, key, sid string, pub bool)) error {
+	for _, r := range f.rows {
+		fn(r.kind, r.key, r.sid, r.pub)
+	}
+	return nil
+}
+func (f *fakeDecisionBindingStore) DeleteFeishuSessionBindingsBySession(_ context.Context, _ string) error {
+	return nil
+}
+
+func TestFeishuDecisionClickRepliesUnderExactCardAndLatestBindingRestore(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	bus := core.NewEventBus()
+	msg := &fakeInteractiveMessenger{}
+	card := core.DecisionCard{
+		ID:        "dec_exact_1",
+		SessionID: "sess_super_1",
+		Kind:      core.DecisionKindOpt,
+		Title:     "P1 批量爆发定界",
+		Summary:   "发现 13 单同因失败。",
+		Options: []core.DecisionOption{
+			{Key: "opt_1", Label: "拟定升级文案", Style: "primary", Effect: core.DecisionEffectExecute},
+			{Key: "ack_1", Label: "确认知悉并归档", Style: "default", Effect: core.DecisionEffectAck},
+		},
+		State: core.DecisionStatePending,
+	}
+	deliveryCard := core.DecisionCard{
+		ID:        "dec_delivery_1",
+		SessionID: "sess_super_1",
+		Kind:      core.DecisionKindOpt,
+		Title:     "两份沟通文案已拟好",
+		Summary:   "1. 升级平台文案\n2. 止损提醒",
+		Options: []core.DecisionOption{
+			{Key: "ack_1", Label: "确认知悉并归档", Style: "default", Effect: core.DecisionEffectAck},
+		},
+		State: core.DecisionStatePending,
+	}
+	ctrl := &fakeCtrl{
+		bus: bus,
+		sessions: map[string]core.Session{
+			"sess_super_1": {ID: "sess_super_1", Title: "中枢主脑 · Axon Core", IsSuper: true},
+		},
+		decisions: map[string]core.DecisionCard{
+			card.ID:         card,
+			deliveryCard.ID: deliveryCard,
+		},
+	}
+
+	// Seed SQLite binding store with oldest -> newest root rows (simulating daemon restart).
+	bStore := &fakeDecisionBindingStore{
+		workspaces: []core.FeishuWorkspace{
+			{ChatID: "oc_ws_topic", Name: "Axon · 并发工作台", ChatMode: "topic", OwnerOpenID: "ou_owner"},
+		},
+		rows: []struct {
+			kind, key, sid string
+			pub            bool
+		}{
+			{kind: "root", key: "om_ancient_dec18", sid: "sess_super_1", pub: false},
+			{kind: "root", key: "om_recent_dec25", sid: "sess_super_1", pub: false},
+		},
+	}
+
+	surf := NewSurface(msg, "ou_owner")
+	surf.SetBindingStore(bStore)
+
+	// 1. Verify startup binding restore uses the NEWEST root row, NOT the ancient Dec 18 row.
+	surf.mu.RLock()
+	restoredReplyTo := surf.sessionReply["sess_super_1"].ReplyTo
+	surf.mu.RUnlock()
+	if restoredReplyTo != "om_recent_dec25" {
+		t.Fatalf("expected restored sessionReply.ReplyTo=om_recent_dec25, got %q", restoredReplyTo)
+	}
+
+	if err := surf.Start(ctx, bus, ctrl); err != nil {
+		t.Fatalf("start: %v", err)
+	}
+
+	// 2. Push decision card to workspace topic group; fake SendCard returns "om_card_sent".
+	cardPayload, _ := json.Marshal(card)
+	bus.Publish(core.CanonicalEvent{
+		Seq: 1, SessionID: card.SessionID, Type: core.EventDecisionCard, SourceSurface: "super_router", Payload: cardPayload,
+	})
+	time.Sleep(120 * time.Millisecond)
+
+	// Overwrite sessionReply to simulate another intervening event — clicking dec_exact_1 MUST still reply under om_card_sent!
+	surf.mu.Lock()
+	surf.sessionReply["sess_super_1"] = feishuSessionReplyCtx{ChatID: "oc_ws_topic", ReplyTo: "om_other_unrelated_msg", InTopic: true}
+	surf.mu.Unlock()
+
+	// 3. Click execute option on Feishu -> registers request_id-scoped target -> EventUserMessage replies under om_card_sent.
+	res := surf.HandleCardAction(ctx, lark.CardActionEvent{
+		OperatorOpenID: "ou_owner",
+		ChatID:         "oc_ws_topic",
+		MessageID:      "om_card_sent",
+		Value: map[string]any{
+			"action":      "resolve_decision",
+			"decision_id": card.ID,
+			"option":      "拟定升级文案",
+			"session_id":  card.SessionID,
+		},
+	})
+	if res == nil || res.ToastType != "success" {
+		t.Fatalf("expected success on execute click, got %+v", res)
+	}
+	if ctrl.lastRequestID == "" {
+		t.Fatalf("expected non-empty request_id passed into PickDecisionCard")
+	}
+
+	bus.Publish(core.CanonicalEvent{
+		Seq: 2, SessionID: card.SessionID, Type: core.EventUserMessage, SourceSurface: "feishu",
+		Payload: json.RawMessage(fmt.Sprintf(`{"text":"针对决策「P1 批量爆发定界」","request_id":%q}`, ctrl.lastRequestID)),
+	})
+	bus.Publish(core.CanonicalEvent{
+		Seq: 3, SessionID: card.SessionID, Type: core.EventSystemNotice,
+		Payload: json.RawMessage(`{"message":"turn completed (end_turn)"}`),
+	})
+	time.Sleep(150 * time.Millisecond)
+
+	msg.mu.Lock()
+	if len(msg.repliedCardTo) == 0 || msg.repliedCardTo[0] != "om_card_sent" {
+		got := append([]string(nil), msg.repliedCardTo...)
+		msg.mu.Unlock()
+		t.Fatalf("expected Feishu live reply card targeting om_card_sent (exact decision card), got %v", got)
+	}
+	msg.mu.Unlock()
+
+	// 4. Web-originated decision click ("dec_pick:dec_exact_1") ALSO routes directly under om_card_sent!
+	bus.Publish(core.CanonicalEvent{
+		Seq: 4, SessionID: card.SessionID, Type: core.EventUserMessage, SourceSurface: "web",
+		Payload: json.RawMessage(`{"text":"针对决策「P1 批量爆发定界」","request_id":"dec_pick:dec_exact_1"}`),
+	})
+	bus.Publish(core.CanonicalEvent{
+		Seq: 5, SessionID: card.SessionID, Type: core.EventSystemNotice,
+		Payload: json.RawMessage(`{"message":"turn completed (end_turn)"}`),
+	})
+	time.Sleep(150 * time.Millisecond)
+
+	msg.mu.Lock()
+	if len(msg.repliedCardTo) < 2 || msg.repliedCardTo[1] != "om_card_sent" {
+		got := append([]string(nil), msg.repliedCardTo...)
+		msg.mu.Unlock()
+		t.Fatalf("expected Web-originated dec_pick reply card targeting om_card_sent, got %v", got)
+	}
+	msg.mu.Unlock()
+
+	// 5. Silent-ack click cleans up its pre-queued pending target (zero leak) AND delivery card renders "结论交付".
+	delivJSON, _ := json.Marshal(buildDecisionCard(deliveryCard))
+	if !strings.Contains(string(delivJSON), "结论交付") {
+		t.Fatalf("expected pure-ack card to render 结论交付 badge/prefix, got %s", string(delivJSON))
+	}
+	ackRes := surf.HandleCardAction(ctx, lark.CardActionEvent{
+		OperatorOpenID: "ou_owner",
+		ChatID:         "oc_ws_topic",
+		MessageID:      "om_delivery_card",
+		Value: map[string]any{
+			"action":      "resolve_decision",
+			"decision_id": deliveryCard.ID,
+			"option":      "确认知悉并归档",
+			"session_id":  deliveryCard.SessionID,
+		},
+	})
+	if ackRes == nil || ackRes.ToastText != "已归档「确认知悉并归档」" {
+		t.Fatalf("expected ack archive toast, got %+v", ackRes)
+	}
+	ackCardJSON, _ := json.Marshal(ackRes.Card)
+	if !strings.Contains(string(ackCardJSON), "已归档") {
+		t.Fatalf("expected ack resolved card to show 已归档, got %s", string(ackCardJSON))
+	}
+	surf.mu.RLock()
+	leftover := len(surf.pendingQueued[deliveryCard.SessionID])
+	_, stillMapped := surf.msgToDecision["om_delivery_card"]
+	surf.mu.RUnlock()
+	if leftover != 0 {
+		t.Fatalf("expected silent-ack click to clean up pendingQueued, got %d leftover entries", leftover)
+	}
+	if stillMapped {
+		t.Fatalf("expected resolved delivery card to be removed from msgToDecision so follow-ups reach SuperBrain")
+	}
+
+	// 6. P1-1 regression: replying in a resolved decision card topic must fall through to normal session prompt
+	//    instead of getting swallowed by PickDecisionCard or leaking pendingQueued.
+	prevPicked := len(ctrl.pickedDecisions)
+	prevPrompts := len(ctrl.prompts)
+	surf.HandleIncomingMessage(ctx, lark.MessageEvent{
+		ChatID:    "oc_ws_topic",
+		ChatType:  "group",
+		SenderID:  "ou_owner",
+		RootID:    "om_card_sent",
+		ParentID:  "om_card_sent",
+		MessageID: "om_followup_after_pick",
+		Content:   "帮我再补充一下给业务方的止损口径",
+	})
+	if len(ctrl.pickedDecisions) != prevPicked {
+		t.Fatalf("expected follow-up after resolved card NOT to re-trigger PickDecisionCard, got %v", ctrl.pickedDecisions)
+	}
+	if len(ctrl.prompts) != prevPrompts+1 || !strings.Contains(ctrl.prompts[len(ctrl.prompts)-1], "止损口径") {
+		t.Fatalf("expected follow-up in resolved decision topic to route to SuperBrain session, got prompts=%v", ctrl.prompts)
+	}
+
+	// 7. P1-2 regression: stale/duplicate execute click on an already-resolved card must NOT leak pendingQueued.
+	oldResolvedAt := time.Now().UTC().Add(-2 * time.Minute)
+	staleCard := core.DecisionCard{
+		ID:           "dec_stale_1",
+		SessionID:    "sess_super_1",
+		Kind:         core.DecisionKindOpt,
+		Title:        "已被 Web 处理的决策",
+		State:        core.DecisionStatePicked,
+		PickedOption: "方案A",
+		ResolvedAt:   &oldResolvedAt,
+		Options: []core.DecisionOption{
+			{Key: "opt_1", Label: "方案A", Style: "primary", Effect: core.DecisionEffectExecute},
+		},
+	}
+	ctrl.decisions[staleCard.ID] = staleCard
+	surf.mu.Lock()
+	surf.decisionCardTargets[staleCard.ID] = decisionCardTarget{
+		SessionID: staleCard.SessionID,
+		CardMsgID: "om_stale_card",
+		ChatID:    "oc_ws_topic",
+		InTopic:   true,
+	}
+	surf.mu.Unlock()
+	staleRes := surf.HandleCardAction(ctx, lark.CardActionEvent{
+		OperatorOpenID: "ou_owner",
+		ChatID:         "oc_ws_topic",
+		MessageID:      "om_stale_card",
+		Value: map[string]any{
+			"action":      "resolve_decision",
+			"decision_id": staleCard.ID,
+			"option":      "方案A",
+			"session_id":  staleCard.SessionID,
+		},
+	})
+	if staleRes == nil || staleRes.ToastText != "该待决事项已处理" {
+		t.Fatalf("expected already-settled toast on duplicate/stale click, got %+v", staleRes)
+	}
+	surf.mu.RLock()
+	staleLeftover := len(surf.pendingQueued[staleCard.SessionID])
+	surf.mu.RUnlock()
+	if staleLeftover != 0 {
+		t.Fatalf("expected duplicate/stale click to clean up pendingQueued, got %d leftover", staleLeftover)
 	}
 }

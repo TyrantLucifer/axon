@@ -1119,3 +1119,220 @@ func TestSendPromptPropagatesRequestIDAndDeferredReplay(t *testing.T) {
 		}
 	}
 }
+
+func TestPickDecisionCardDirectDeliveryPromptRequestIDAndMissionConclusion(t *testing.T) {
+	dir := t.TempDir()
+	st, err := store.Open(filepath.Join(dir, "axon.db"))
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	defer st.Close()
+
+	mgr := NewManager(Options{
+		DataDir: dir,
+		Store:   st,
+		Bus:     core.NewEventBus(),
+		Router:  core.NewRouter("mock", "mock"),
+	})
+	mgr.RegisterWorker(&recordingMockAdapter{name: "mock"})
+	defer mgr.Close()
+
+	ctx := context.Background()
+	superSess, err := mgr.GetOrCreateSuperSession(ctx)
+	if err != nil {
+		t.Fatalf("GetOrCreateSuperSession: %v", err)
+	}
+
+	// 1. PickDecisionCard injects direct-delivery conclusion card instructions and a dec_pick:<id> request_id
+	//    when the caller does not pass an explicit request_id (e.g. Web UI click).
+	cardWeb, err := mgr.CreateDecisionCard(ctx, core.DecisionCard{
+		SessionID: superSess.ID,
+		Kind:      core.DecisionKindOpt,
+		Title:     "P1 批量爆发定界（13 单失败 + 5 单高危）",
+		Summary:   "旧决策卡摘要：检测到 13 单 knobs_json 超长失败。",
+		Options: []core.DecisionOption{
+			{Key: "opt_1", Label: "拟定升级上游平台文案与止损提醒", Style: "primary", Effect: core.DecisionEffectExecute},
+			{Key: "ack_1", Label: "确认知悉并归档", Style: "default", Effect: core.DecisionEffectAck},
+		},
+	})
+	if err != nil {
+		t.Fatalf("CreateDecisionCard(web): %v", err)
+	}
+	if _, err := mgr.PickDecisionCard(ctx, cardWeb.ID, "opt_1", "", "web", true); err != nil {
+		t.Fatalf("PickDecisionCard(web): %v", err)
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if !mgr.GetSessionRuntime(ctx, superSess.ID).Running {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	// 2. Explicit caller request_id (e.g. Feishu button click) must be preserved verbatim.
+	cardFeishu, err := mgr.CreateDecisionCard(ctx, core.DecisionCard{
+		SessionID: superSess.ID,
+		Kind:      core.DecisionKindOpt,
+		Title:     "另一项待决事项",
+		Summary:   "摘要",
+		Options: []core.DecisionOption{
+			{Key: "opt_1", Label: "直接执行", Style: "primary", Effect: core.DecisionEffectExecute},
+		},
+	})
+	if err != nil {
+		t.Fatalf("CreateDecisionCard(feishu): %v", err)
+	}
+	feishuCtx := core.WithPromptRequestID(ctx, "req_feishu_btn_99")
+	if _, err := mgr.PickDecisionCard(feishuCtx, cardFeishu.ID, "opt_1", "", "feishu", true); err != nil {
+		t.Fatalf("PickDecisionCard(feishu): %v", err)
+	}
+	deadline = time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if !mgr.GetSessionRuntime(ctx, superSess.ID).Running {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	events, err := mgr.ReplayEvents(ctx, superSess.ID, 0)
+	if err != nil {
+		t.Fatalf("ReplayEvents: %v", err)
+	}
+	var webReqID, feishuReqID, webPrompt string
+	for _, ev := range events {
+		if ev.Type != core.EventUserMessage {
+			continue
+		}
+		var p struct {
+			Text      string `json:"text"`
+			RequestID string `json:"request_id"`
+		}
+		_ = json.Unmarshal(ev.Payload, &p)
+		if strings.Contains(p.Text, "P1 批量爆发定界") {
+			webReqID = p.RequestID
+			webPrompt = p.Text
+		}
+		if strings.Contains(p.Text, "另一项待决事项") {
+			feishuReqID = p.RequestID
+		}
+	}
+	if webReqID != "dec_pick:"+cardWeb.ID {
+		t.Fatalf("expected default dec_pick request_id %q, got %q", "dec_pick:"+cardWeb.ID, webReqID)
+	}
+	if !strings.Contains(webPrompt, "axon super reply") || !strings.Contains(webPrompt, "--ack-opt") {
+		t.Fatalf("expected direct-delivery conclusion card requirement in prompt, got %q", webPrompt)
+	}
+	if feishuReqID != "req_feishu_btn_99" {
+		t.Fatalf("expected caller request_id preserved as req_feishu_btn_99, got %q", feishuReqID)
+	}
+}
+
+func TestBuildSuperMissionTimelineSurfacesDirectDecisionReplyWithoutClobberingDecisionCard(t *testing.T) {
+	dir := t.TempDir()
+	st, err := store.Open(filepath.Join(dir, "axon.db"))
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	defer st.Close()
+
+	mgr := NewManager(Options{
+		DataDir: dir,
+		Store:   st,
+		Bus:     core.NewEventBus(),
+		Router:  core.NewRouter("mock", "mock"),
+	})
+	mgr.RegisterWorker(mock.New())
+
+	ctx := context.Background()
+	superSess, err := mgr.GetOrCreateSuperSession(ctx)
+	if err != nil {
+		t.Fatalf("GetOrCreateSuperSession: %v", err)
+	}
+	slot, err := mgr.getOrCreateSlot(superSess.ID)
+	if err != nil {
+		t.Fatalf("getOrCreateSlot: %v", err)
+	}
+
+	t0 := time.Now().UTC().Add(-15 * time.Minute)
+	// Trigger turn -> callback turn that emits decision card + short closing narration.
+	_, _ = mgr.appendAndPublish(slot, core.CanonicalEvent{
+		SessionID:     superSess.ID,
+		Type:          core.EventUserMessage,
+		SourceSurface: "feishu-auto-alert",
+		Timestamp:     t0,
+		Payload:       []byte(`{"text":"【来源：监控群 · P1 告警】合规清洗任务执行失败"}`),
+	})
+	_, _ = mgr.appendAndPublish(slot, core.CanonicalEvent{
+		SessionID:     superSess.ID,
+		Type:          core.EventUserMessage,
+		SourceSurface: "super_callback",
+		Timestamp:     t0.Add(2 * time.Minute),
+		Payload:       []byte(`{"text":"[系统汇聚回调 · 并行批次 bat_1 1/1 个专家任务已结束]"}`),
+	})
+	card, err := mgr.CreateDecisionCard(ctx, core.DecisionCard{
+		SessionID: superSess.ID,
+		Kind:      core.DecisionKindOpt,
+		Title:     "P1 批量爆发定界（13 单失败 + 5 单高危）",
+		Summary:   "根因实锤：knobs_json 超数据库长度上限，建议升级平台侧排查。",
+		Options: []core.DecisionOption{
+			{Key: "opt_1", Label: "拟定升级文案与止损提醒", Style: "primary", Effect: core.DecisionEffectExecute},
+		},
+		CreatedAt: t0.Add(2*time.Minute + 15*time.Second),
+	})
+	if err != nil {
+		t.Fatalf("CreateDecisionCard: %v", err)
+	}
+	// Closing narration in the SAME turn that emitted the decision card must NOT override decision summary.
+	_, _ = mgr.appendAndPublish(slot, core.CanonicalEvent{
+		SessionID: superSess.ID,
+		Type:      core.EventWorkerDelta,
+		Timestamp: t0.Add(2*time.Minute + 18*time.Second),
+		Payload:   []byte(`{"delta":"已发出决策卡，请点击确认。"}`),
+	})
+
+	tlBeforePick, err := mgr.BuildSuperMissionTimeline(ctx, superSess.ID)
+	if err != nil || len(tlBeforePick.Missions) != 1 {
+		t.Fatalf("BuildSuperMissionTimeline before pick: err=%v len=%d", err, len(tlBeforePick.Missions))
+	}
+	if !strings.Contains(tlBeforePick.Missions[0].Conclusion, "根因实锤") {
+		t.Fatalf("expected decision card summary while pending/same-turn narration, got %q", tlBeforePick.Missions[0].Conclusion)
+	}
+
+	// Now resolve the decision and simulate a subsequent direct-answer turn (without emitting a second card).
+	if _, err := mgr.PickDecisionCard(ctx, card.ID, "opt_1", "", "feishu", false); err != nil {
+		t.Fatalf("PickDecisionCard: %v", err)
+	}
+	pickTime := t0.Add(5 * time.Minute)
+	_, _ = mgr.appendAndPublish(slot, core.CanonicalEvent{
+		SessionID:     superSess.ID,
+		Type:          core.EventUserMessage,
+		SourceSurface: "feishu",
+		Timestamp:     pickTime,
+		Payload:       []byte(`{"text":"针对决策「P1 批量爆发定界（13 单失败 + 5 单高危）」，我确认选择：**拟定升级文案与止损提醒**，请按此执行。"}`),
+	})
+	_, _ = mgr.appendAndPublish(slot, core.CanonicalEvent{
+		SessionID: superSess.ID,
+		Type:      core.EventWorkerDelta,
+		Timestamp: pickTime.Add(8 * time.Second),
+		Payload:   []byte(`{"delta":"两份沟通文案已拟好（均未发送，可直接复制使用）：\n1. 发给平台侧的升级文案\n2. 给业务方的止损提醒"}`),
+	})
+
+	tlAfterPick, err := mgr.BuildSuperMissionTimeline(ctx, superSess.ID)
+	if err != nil || len(tlAfterPick.Missions) != 1 {
+		t.Fatalf("BuildSuperMissionTimeline after pick: err=%v len=%d", err, len(tlAfterPick.Missions))
+	}
+	m := tlAfterPick.Missions[0]
+	if !strings.Contains(m.Conclusion, "两份沟通文案已拟好") {
+		t.Fatalf("expected post-decision direct reply to surface as mission conclusion, got %q", m.Conclusion)
+	}
+	hasReplyStep := false
+	for _, stp := range m.Steps {
+		if stp.Kind == "reply" && strings.Contains(stp.Detail, "两份沟通文案已拟好") {
+			hasReplyStep = true
+			break
+		}
+	}
+	if !hasReplyStep {
+		t.Fatalf("expected chronological 'reply' step with direct execution output, got steps=%+v", m.Steps)
+	}
+}

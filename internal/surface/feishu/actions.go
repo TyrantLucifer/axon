@@ -573,6 +573,7 @@ func (s *Surface) HandleCardAction(ctx context.Context, ev lark.CardActionEvent)
 	case "resolve_decision":
 		decisionID, _ := ev.Value["decision_id"].(string)
 		option, _ := ev.Value["option"].(string)
+		sessionID, _ := ev.Value["session_id"].(string)
 		type decisionPicker interface {
 			PickDecisionCard(ctx context.Context, cardID, optionLabel, customNote, surfaceName string, notifyRouter bool) (core.DecisionCard, error)
 		}
@@ -580,9 +581,63 @@ func (s *Surface) HandleCardAction(ctx context.Context, ev lark.CardActionEvent)
 		if !ok {
 			return &lark.CardActionResult{ToastType: "error", ToastText: "当前服务暂不支持决策卡回调"}
 		}
-		updated, err := dp.PickDecisionCard(ctx, decisionID, option, "", "feishu", true)
+
+		// Pin the upcoming Super Brain reply directly under the clicked decision card so it
+		// never falls back to a stale sessionReply thread from an earlier restart.
+		cardMsgID := strings.TrimSpace(ev.MessageID)
+		chatID := strings.TrimSpace(ev.ChatID)
+		inTopic := false
+		isDM := false
+		s.mu.RLock()
+		dt, hasDT := s.decisionCardTargets[decisionID]
+		if cardMsgID == "" {
+			if hasDT && dt.CardMsgID != "" {
+				cardMsgID = dt.CardMsgID
+			} else {
+				cardMsgID = s.decisionCardMsg[decisionID]
+			}
+		}
+		if chatID == "" && hasDT {
+			chatID = dt.ChatID
+		}
+		if sessionID == "" {
+			if hasDT && dt.SessionID != "" {
+				sessionID = dt.SessionID
+			} else if cardMsgID != "" {
+				sessionID = s.rootToSession[cardMsgID]
+			}
+		}
+		if hasDT && (chatID == "" || chatID == dt.ChatID) {
+			inTopic = dt.InTopic
+			isDM = dt.IsDM
+		} else if chatID != "" {
+			if s.chatModes[chatID] == "p2p" {
+				isDM = true
+			} else if s.chatModes[chatID] == "topic" {
+				inTopic = true
+			}
+		}
+		s.mu.RUnlock()
+		if chatID != "" && !inTopic && !isDM {
+			if _, isTopic := s.detectWorkspace(ctx, chatID, ""); isTopic {
+				inTopic = true
+			}
+		}
+
+		reqID := s.nextRequestID()
+		promptCtx := core.WithPromptRequestID(ctx, reqID)
+		s.queueDecisionReplyTarget(sessionID, reqID, cardMsgID, chatID, "", inTopic, isDM)
+
+		beforeCall := time.Now().UTC()
+		updated, err := dp.PickDecisionCard(promptCtx, decisionID, option, "", "feishu", true)
 		if err != nil {
+			s.removePendingQueuedByRequestID(sessionID, reqID)
 			return &lark.CardActionResult{ToastType: "error", ToastText: "确认失败：" + err.Error()}
+		}
+		if cardMsgID != "" && updated.State != core.DecisionStatePending && updated.State != core.DecisionStateReceded {
+			s.mu.Lock()
+			delete(s.msgToDecision, cardMsgID)
+			s.mu.Unlock()
 		}
 		pickedOpt := core.DecisionOption{Label: option}
 		for _, opt := range updated.Options {
@@ -592,8 +647,17 @@ func (s *Surface) HandleCardAction(ctx context.Context, ev lark.CardActionEvent)
 				break
 			}
 		}
+		alreadySettled := updated.State != core.DecisionStatePicked ||
+			(updated.ResolvedAt != nil && updated.ResolvedAt.Before(beforeCall)) ||
+			(strings.TrimSpace(updated.PickedOption) != "" &&
+				!strings.EqualFold(strings.TrimSpace(updated.PickedOption), strings.TrimSpace(pickedOpt.Label)) &&
+				!strings.EqualFold(strings.TrimSpace(updated.PickedOption), strings.TrimSpace(option)))
 		toastText := "已确认「" + option + "」，中枢主脑已开始推进"
-		if core.ResolveDecisionOptionEffect(pickedOpt) == core.DecisionEffectAck {
+		if alreadySettled {
+			s.removePendingQueuedByRequestID(sessionID, reqID)
+			toastText = "该待决事项已处理"
+		} else if core.ResolveDecisionOptionEffect(pickedOpt) == core.DecisionEffectAck {
+			s.removePendingQueuedByRequestID(sessionID, reqID)
 			toastText = "已归档「" + option + "」"
 		}
 		return &lark.CardActionResult{
@@ -615,6 +679,13 @@ func (s *Surface) HandleCardAction(ctx context.Context, ev lark.CardActionEvent)
 		if err != nil {
 			return &lark.CardActionResult{ToastType: "error", ToastText: "忽略失败：" + err.Error()}
 		}
+		s.mu.Lock()
+		if cardMsgID := strings.TrimSpace(ev.MessageID); cardMsgID != "" {
+			delete(s.msgToDecision, cardMsgID)
+		} else if cardMsgID := s.decisionCardMsg[decisionID]; cardMsgID != "" {
+			delete(s.msgToDecision, cardMsgID)
+		}
+		s.mu.Unlock()
 		return &lark.CardActionResult{
 			ToastType: "info",
 			ToastText: "已忽略此待决事项",

@@ -2,6 +2,13 @@
 
 All notable changes to **Axon** are documented in this file.
 
+## [v0.1.8] - 2026-12-25
+
+- Fix SuperBrain direct-answer decision execution and Feishu/Web conclusion delivery:
+  - Instruct SuperBrain (`ROUTER.md` and `PickDecisionCard`) to emit a final conclusion delivery card via `axon super reply --title "..." --ack-opt "确认知悉并归档" "<body...>"` when completing a picked decision directly without spawning background workers, and render pure-ack delivery cards distinctly (`结论交付` / `已归档`).
+  - Pin Feishu decision button clicks (`resolve_decision`), decision-card thread replies, and cross-surface Web picks (`dec_pick:<card_id>`) directly to the exact decision card message/chat/topic, advance `loadOrMigrateSessionBindings` to the latest root binding instead of sticking to the oldest historical thread, hydrate cold-restart `ChatID`/`InTopic` from thread bindings, clear terminal `msgToDecision` entries so follow-up messages never get swallowed, and clean up pre-queued targets on ack/duplicate/stale clicks.
+  - Surface post-decision direct assistant deliverables in `BuildSuperMissionTimeline` (`Conclusion` and chronological `reply` step) when a subsequent non-decision turn finishes after a resolved decision card.
+
 ## [v0.1.7] - 2026-12-25
 
 - Prevent newly created empty interactive sessions from being prematurely classified as `noise` or auto-archived before the user sends their first message: inspect small `events.jsonl` files for real conversation events in `resolveEffectiveMessageCount`, skip fresh unstarted drafts and running sessions in periodic/batch classification, enforce a uniform freshness grace window + `category = 'noise'` SQL guard on auto-archive, discard stale mid-flight LLM classification results when session state advances, and clear unlocked auto-noise tags when a real user prompt arrives.
