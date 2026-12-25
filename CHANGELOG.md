@@ -2,6 +2,13 @@
 
 All notable changes to **Axon** are documented in this file.
 
+## [v0.1.9] - 2026-12-25
+
+- SuperAgent v3 memory, recall, and autonomous triage architecture:
+  - **Structured Turn Outcomes (`turn_outcomes` + FTS5)**: Deterministic sealed-turn extraction strips delegation/callback boilerplate while preserving `EventDecisionCard` summaries, `EventDecisionUpdated` picks, crisp short conclusions, and deterministic entities; powers field-level session summarization (`UpdateSessionSummaryMeta`), SuperBrain incremental delta pulses, and public-group-isolated `session_recall`.
+  - **Unified Recall Funnel & Auto-Project Binding (`L0` -> `L1` -> `L2`)**: Splits OneMemory notes by Markdown `##`/`###` headings and projects into SQLite `knowledge_chunks` + FTS5 (with optional BLOB vector & OpenAI-compatible `/v1/embeddings` slot); supports `concept`/`workflow` note kinds, `aliases`/`injection`/`audience` frontmatter, Tier 1 standing map (`<=1.5K`), Tier 2 precision recall (`<=2K`), automatic worktree-safe project binding on first turn, mid-turn topic-shift recall, and unified `axon_recall` MCP tool with strict public-group isolation.
+  - **SuperBrain Autonomy & Alert Coalescing**: Control-plane 25s micro-batching (`AlertCoalescer`) and consecutive queued alert coalescing feed full burst visibility to SuperBrain without hardcoded business merge rules; lowers rollover soft cap to 200k tokens, preserves OneMemory index across hot rollovers, adds 24h sliding worker grant renewal, eliminates `waiting_user` absorbing-state locks, adds `POST /api/v1/world/reprocess`, and routes Dream mutations against existing authoritative notes to owner-approved `memory_proposals` (`/api/v1/dream/memory-proposals`).
+
 ## [v0.1.8] - 2026-12-25
 
 - Fix SuperBrain direct-answer decision execution and Feishu/Web conclusion delivery:

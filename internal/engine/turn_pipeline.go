@@ -175,6 +175,36 @@ func (m *Manager) SendPromptWithAttachments(ctx context.Context, sessionID, surf
 	return false, nil
 }
 
+// popNextQueuedPromptLocked pops the head of slot.queue; when multiple queued feishu-auto-alert
+// prompts are waiting consecutively for a busy SuperBrain, coalesces them into a single batch
+// prompt so the brain sees the whole burst at once and decides what to merge vs split.
+func popNextQueuedPromptLocked(slot *runtimeSlot) (queuedPromptEntry, bool) {
+	if len(slot.queue) == 0 {
+		return queuedPromptEntry{}, false
+	}
+	first := slot.queue[0]
+	slot.queue = slot.queue[1:]
+	if first.Surface != "feishu-auto-alert" {
+		return first, true
+	}
+	var merged []queuedPromptEntry
+	merged = append(merged, first)
+	for len(slot.queue) > 0 && slot.queue[0].Surface == "feishu-auto-alert" && len(merged) < 10 {
+		merged = append(merged, slot.queue[0])
+		slot.queue = slot.queue[1:]
+	}
+	if len(merged) == 1 {
+		return first, true
+	}
+	var b strings.Builder
+	fmt.Fprintf(&b, "【排队期间合并收拢的 %d 批飞书监控告警 · 请统一评估】\n请结合近期已定界结论自主判断哪些同根因合查、哪些异根因分查、哪些可复用已有结论免重查：\n\n", len(merged))
+	for i, it := range merged {
+		fmt.Fprintf(&b, "--- 告警 #%d (%s) ---\n%s\n\n", i+1, it.CreatedAt.Format("15:04:05"), strings.TrimSpace(it.Text))
+	}
+	first.Text = strings.TrimSpace(b.String())
+	return first, true
+}
+
 func (m *Manager) dispatchPromptNow(ctx context.Context, sessionID, surfaceName, text string, attachments []core.Attachment) error {
 	slot, err := m.getOrCreateSlot(sessionID)
 	if err != nil {
@@ -185,10 +215,10 @@ func (m *Manager) dispatchPromptNow(ctx context.Context, sessionID, surfaceName,
 		slot.mu.Lock()
 		slot.dispatching = false
 		if !slot.running && !slot.stopRequested && !slot.rolloverInProgress && len(slot.queue) > 0 {
-			item := slot.queue[0]
-			slot.queue = slot.queue[1:]
-			nextItem = &item
-			slot.dispatching = true
+			if item, ok := popNextQueuedPromptLocked(slot); ok {
+				nextItem = &item
+				slot.dispatching = true
+			}
 		} else if !slot.running {
 			slot.stopRequested = false
 		}
@@ -237,14 +267,48 @@ func (m *Manager) dispatchPromptNow(ctx context.Context, sessionID, surfaceName,
 		payloadObj["attachments"] = attachments
 	}
 	userPayload, _ := json.Marshal(payloadObj)
-	if _, err := m.appendAndPublish(slot, core.CanonicalEvent{
+	userEv, err := m.appendAndPublish(slot, core.CanonicalEvent{
 		SessionID:     sessionID,
 		Type:          core.EventUserMessage,
 		SourceSurface: surfaceName,
 		Worker:        sess.ActiveWorker.AdapterName,
 		Payload:       userPayload,
-	}); err != nil {
+	})
+	if err != nil {
 		return err
+	}
+
+	// Run unified local-first recall BEFORE ensureWorkerRunning so high-confidence auto-project
+	// binding can mount the target repository directory before the worker starts!
+	var recallInjected string
+	isPubGroup := core.PromptIsPublicGroupFromContext(ctx)
+	if !isPubGroup && m.store != nil {
+		if pub, _, pErr := m.store.ResolveSessionPublicGroup(ctx, sess.ID); pErr == nil && pub {
+			isPubGroup = true
+		}
+	}
+	if !sess.IsSuper && surfaceName != "delegation" && strings.TrimSpace(text) != "" {
+		slot.mu.Lock()
+		existingInjected := make(map[string]bool, len(slot.injectedKeys))
+		for k, v := range slot.injectedKeys {
+			existingInjected[k] = v
+		}
+		slot.mu.Unlock()
+
+		rr := m.RunUnifiedRecall(ctx, &sess, text, isFirstUserTurn, isPubGroup, existingInjected)
+		if strings.TrimSpace(rr.InjectedText) != "" {
+			recallInjected = rr.InjectedText
+		}
+		if len(rr.InjectedKeys) > 0 {
+			slot.mu.Lock()
+			if slot.injectedKeys == nil {
+				slot.injectedKeys = make(map[string]bool)
+			}
+			for _, k := range rr.InjectedKeys {
+				slot.injectedKeys[k] = true
+			}
+			slot.mu.Unlock()
+		}
 	}
 
 	handle, err := m.ensureWorkerRunning(ctx, &sess, slot)
@@ -275,6 +339,8 @@ func (m *Manager) dispatchPromptNow(ctx context.Context, sessionID, surfaceName,
 	slot.callbackID = callbackID
 	slot.running = true
 	slot.activeRequestID = reqID
+	slot.activeTurnStartSeq = userEv.Seq
+	slot.activeTurnOrigin = surfaceName
 	slot.turnGeneration++
 	slot.dispatching = false
 	slot.phase = "thinking"
@@ -318,9 +384,18 @@ func (m *Manager) dispatchPromptNow(ctx context.Context, sessionID, surfaceName,
 	go m.IndexSessionTimeline(context.Background(), sessionID)
 
 	promptForWorker := text
-	if isFirstUserTurn && surfaceName != "delegation" {
-		if hydrated := m.HydrateNewSessionPrompt(ctx, sess, text, core.PromptIsPublicGroupFromContext(ctx)); strings.TrimSpace(hydrated) != "" {
-			promptForWorker = hydrated
+	var pendingDeltaCursor time.Time
+	if recallInjected != "" {
+		promptForWorker = recallInjected + "\n\n" + text
+	} else if sess.IsSuper && surfaceName != "super_callback" && strings.TrimSpace(text) != "" {
+		slot.mu.Lock()
+		lastDelivered := slot.lastDeliveredOutcomeAt
+		slot.mu.Unlock()
+		if pulse, newest := m.buildSuperDeltaPulse(ctx, sess, lastDelivered); !newest.IsZero() {
+			pendingDeltaCursor = newest
+			if strings.TrimSpace(pulse) != "" {
+				promptForWorker = pulse + "\n\n" + text
+			}
 		}
 	}
 	workerPrompt := formatPromptWithAttachments(promptForWorker, attachments)
@@ -340,6 +415,14 @@ func (m *Manager) dispatchPromptNow(ctx context.Context, sessionID, surfaceName,
 		_ = m.store.UpdateSession(ctx, sess)
 		m.finishCallback(sessionID, callbackID, false)
 		return err
+	}
+	// Commit SuperBrain incremental delta cursor ONLY AFTER the worker accepted the prompt.
+	if !pendingDeltaCursor.IsZero() {
+		slot.mu.Lock()
+		if pendingDeltaCursor.After(slot.lastDeliveredOutcomeAt) {
+			slot.lastDeliveredOutcomeAt = pendingDeltaCursor
+		}
+		slot.mu.Unlock()
 	}
 	if callbackID != "" {
 		if _, err := m.store.AdvanceCallback(context.Background(), callbackID, "sending", m.bootID, "accepted", m.bootID, ""); err != nil {
@@ -523,8 +606,19 @@ func (m *Manager) buildSessionBaseContext(ctx context.Context, sess core.Session
 			parts = append(parts, formatProjectContextPrompt(proj, resolvedMounts))
 		}
 	}
-	if memCtx := m.buildMemoryIndexContext(ctx, sess); memCtx != "" {
-		parts = append(parts, memCtx)
+	isPublicGroup := core.PromptIsPublicGroupFromContext(ctx)
+	if !isPublicGroup && m.store != nil && strings.TrimSpace(sess.ID) != "" {
+		if pub, _, pErr := m.store.ResolveSessionPublicGroup(ctx, sess.ID); pErr == nil && pub {
+			isPublicGroup = true
+		}
+	}
+	if tier1 := m.buildTier1AlwaysAndProjectMap(ctx, sess, isPublicGroup); tier1 != "" {
+		parts = append(parts, tier1)
+	}
+	if !isPublicGroup {
+		if memCtx := m.buildMemoryIndexContext(ctx, sess); memCtx != "" {
+			parts = append(parts, memCtx)
+		}
 	}
 	return strings.Join(parts, "\n\n")
 }
@@ -534,6 +628,7 @@ func (m *Manager) ensureWorkerRunning(ctx context.Context, sess *core.Session, s
 	defer slot.mu.Unlock()
 
 	if slot.handle != nil && slot.adapter == sess.ActiveWorker.AdapterName {
+		m.TouchSessionWorkerGrants(sess.ID)
 		return slot.handle, nil
 	}
 	if slot.handle != nil {
@@ -853,13 +948,17 @@ func (m *Manager) pumpWorkerEvents(sessionID, adapterName string, slot *runtimeS
 				slot.callbackID = ""
 				finishedReqID := slot.activeRequestID
 				slot.activeRequestID = ""
+				finishedTurnStartSeq := slot.activeTurnStartSeq
+				slot.activeTurnStartSeq = 0
+				finishedTurnOrigin := slot.activeTurnOrigin
+				slot.activeTurnOrigin = ""
 				finishedBatchID = slot.activeBatchID
 				slot.activeBatchID = ""
 				if !slot.stopRequested && !slot.rolloverInProgress && len(slot.queue) > 0 {
-					item := slot.queue[0]
-					slot.queue = slot.queue[1:]
-					nextItem = &item
-					slot.dispatching = true
+					if item, ok := popNextQueuedPromptLocked(slot); ok {
+						nextItem = &item
+						slot.dispatching = true
+					}
 				}
 				slot.stopRequested = false
 				slot.mu.Unlock()
@@ -887,12 +986,19 @@ func (m *Manager) pumpWorkerEvents(sessionID, adapterName string, slot *runtimeS
 				go m.IndexSessionTimeline(context.Background(), sessionID)
 				go m.finishDelegationIfChild(sessionID)
 				go m.finishFollowUpRunIfAny(sessionID, finishedReqID)
-				m.NotifySessionObserved(sessionID, true)
-				if outcome == TurnOutcomeCompleted {
-					m.maybeAutoSummarizeAsync(sessionID)
-
-					go m.maybeAutoRolloverSuper(sessionID)
-				}
+				terminalSeq := persisted.Seq
+				go func(sid string, startSeq, endSeq uint64, reqID, origin string, out TurnOutcome) {
+					recCtx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+					defer cancel()
+					if endSeq > 0 {
+						_, _ = m.RecordTurnOutcome(recCtx, sid, startSeq, endSeq, reqID, origin, string(out))
+					}
+					m.NotifySessionObserved(sid, true)
+					if out == TurnOutcomeCompleted {
+						m.maybeAutoSummarizeAsync(sid)
+						m.maybeAutoRolloverSuper(sid)
+					}
+				}(sessionID, finishedTurnStartSeq, terminalSeq, finishedReqID, finishedTurnOrigin, outcome)
 			}
 		}
 	}

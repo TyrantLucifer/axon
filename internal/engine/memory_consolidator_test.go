@@ -97,16 +97,28 @@ func TestDreamIncrementalCursorsAndMergeRewrite(t *testing.T) {
 		Payload: json.RawMessage(`{"delta":"根因是 executor OOM 导致 shuffle 索引丢失，建议先按阶段定位。"}`),
 	})
 
-	// Run 1: processes turn 1, merges notes, enforces corp scope escalation, protects pinned.
+	// Run 1: processes turn 1, queues merge_rewrite against existing topic as a MemoryProposal (never
+	// silently overwrites curated knowledge), enforces corp scope escalation, and protects pinned.
 	run1, err := mgr.RunDream(ctx, "manual", 24)
 	if err != nil {
 		t.Fatalf("RunDream #1 failed: %v", err)
 	}
-	if run1.Status != "completed" || run1.MemoriesMerged != 1 || run1.MemoriesArchived != 1 || run1.MemoriesDropped != 1 {
+	if run1.Status != "completed" || run1.ProposalsCreated != 1 || run1.MemoriesDropped != 1 {
 		t.Fatalf("unexpected run1 metrics: %+v", run1)
 	}
 	if !strings.Contains(lastPrompt, "最终结论") || !strings.Contains(lastPrompt, "相关已有记忆正文") {
 		t.Fatalf("expected incremental prompt to include assistant conclusion and related full bodies:\n%s", lastPrompt)
+	}
+	props, err := mgr.ListMemoryProposals(ctx, "pending", 10)
+	if err != nil || len(props) != 1 || props[0].TargetTopic != "service-debug" {
+		t.Fatalf("expected 1 pending memory proposal for service-debug, got %+v err=%v", props, err)
+	}
+	if props[0].Scope != onecontext.ScopeCorp {
+		t.Fatalf("expected proposal scope escalation to corp, got %q", props[0].Scope)
+	}
+	// Approve proposal -> applies merge_rewrite and archives source topic.
+	if _, err := mgr.AcceptMemoryProposal(ctx, props[0].ID, ""); err != nil {
+		t.Fatalf("AcceptMemoryProposal failed: %v", err)
 	}
 
 	// Verify corp scope escalation (corp + general MUST remain corp, never downgraded to general).

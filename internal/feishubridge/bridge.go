@@ -46,6 +46,8 @@ type Bridge struct {
 	ownerDMChats          map[string]bool
 	triggerReactions      map[string]string // message_id -> reaction_id for 👀 progress indicator
 	autoGuard             *feishuIngestor.AutoDispatchGuard
+	alertCoalescer        *AlertCoalescer
+	alertChatNames        map[string]string
 	echoGuard             *outboundEchoGuard
 	cmdReg                *command.Registry
 	customCmds            *custom.Manager
@@ -80,12 +82,26 @@ func NewBridge(
 		dataDir:          dataDir,
 		publicBaseURL:    cfg.Daemon.EffectivePublicURL(""),
 		autoGuard:        feishuIngestor.NewAutoDispatchGuard(),
+		alertChatNames:   make(map[string]string),
 		echoGuard:        newOutboundEchoGuard(),
 		ownerDMChats:     make(map[string]bool),
 		triggerReactions: make(map[string]string),
 	}
+	b.alertCoalescer = NewAlertCoalescer(25*time.Second, 10, func(chatID string, items []CoalescedAlertItem) {
+		b.deliverCoalescedAlertsToSuper(chatID, items)
+	})
 	b.reconcileRuntimeLocked(false)
 	return b
+}
+
+// Close synchronously drains pending micro-batched alerts before Manager and Store shut down.
+func (b *Bridge) Close() {
+	if b == nil {
+		return
+	}
+	if b.alertCoalescer != nil {
+		b.alertCoalescer.Close()
+	}
 }
 
 // reconcileRuntimeLocked hot-starts, restarts, or stops the native Feishu WebSocket Bot and

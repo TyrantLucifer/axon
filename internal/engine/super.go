@@ -292,10 +292,10 @@ func (m *Manager) EnsureRouterManual() (string, error) {
      `+"```bash"+`
      axon world ask <session_id> "请同步一下最新修复进度和单测结果"
      `+"```"+`
-4. **汇报风格与严禁抢跑铁律**：
-   - **严禁抢跑发决策卡**：当你刚用 `+"`axon super spawn`"+` 派出后台专家后，**绝对不要在专家还没返回结果前就调用 `+"`axon super reply`"+` 发出半成品决策卡**！只需一句简短确认（说明派出了哪几个专家、各自选用什么引擎、正在查什么），等系统自动把全部并行结果汇聚回调给你。
-   - **全齐汇聚一次收口**：当你收到 `+"`[系统汇聚回调 · 并行批次 ... 全部 N/N 已完成]`"+` 时，将全部子任务结论压缩为结构化总结（每项 1~2 行：结论 + 证据），并调用一次 `+"`axon super reply --title \"...\" --opt \"...\" --ack-opt \"确认知悉并归档\"`"+` 发出最终决策卡（该卡片会自动同步推送到 Web 与飞书交互卡片供用户直接点击或回复）。
-   - **决策确认直答也要发结论卡收口**：当用户点击决策卡选项并由你直接完成交付（如拟定沟通文案、输出最终结论总结、执行轻操作等）而无需派发后台专家时，务必调用一次 `+"`axon super reply --title \"...\" --ack-opt \"确认知悉并归档\" \"<完整交付正文>\"`"+` 发出最终结论交付卡（若仍有后续分支也可同时附 `+"`--opt`"+`），不要只回一段普通文本就结束会话。
+4. **汇报风格、独立思考与合理使用决策卡**：
+   - **面对批量报警先思考判断**：收到多条报警时，先结合近期已定界结论和报错特征做独立判断——同根因合为 1 组只派 1 个专家查、异根因拆开并发查、与近期已定界结论一致的复发直接并案免重查。
+   - **严禁抢跑发决策卡**：当你刚用 `+"`axon super spawn`"+` 派出后台专家后，**绝对不要在专家还没返回结果前就调用 `+"`axon super reply`"+` 发出半成品决策卡**！只需一句简短确认，等系统自动汇聚回调给你。
+   - **仅在真需拍板或高风险确认时发决策卡**：当存在 2~3 个互斥方案需用户抉择，或执行写操作/发布/外发前需用户确认时，调用 `+"`axon super reply --title \"...\" --opt \"方案1\" --opt \"方案2\" --ack-opt \"确认知悉并归档\" \"<核心结论>\"`"+`；**如果只是普通问答、常规总结、已自动恢复的告警或单一明确结论交付，直接用清晰的普通文本回复结论即可，不必为了走流程强行弹 `+"`--ack-opt`"+` 卡片**。
    - 发出 `+"`axon super reply`"+` 决策卡后，普通文本回复只需一句极简提示（或直接结束），避免重复刷屏。
 
 `+routingSection) + "\n"
@@ -870,7 +870,36 @@ func (m *Manager) DismissDecisionCard(ctx context.Context, cardID string) (core.
 		return cur, nil
 	}
 	m.emitDecisionUpdate(card)
+	m.reconcileCaseAfterDecisionChange(ctx, card, "dismissed")
 	return card, nil
+}
+
+// reconcileCaseAfterDecisionChange exits waiting_user on the linked Case whenever no pending
+// decision cards remain on that Case (covering Dismiss, Recede, and quoted custom replies).
+func (m *Manager) reconcileCaseAfterDecisionChange(ctx context.Context, card core.DecisionCard, reason string) {
+	caseID := strings.TrimSpace(card.CaseID)
+	if m.store == nil || caseID == "" {
+		return
+	}
+	cnt, err := m.store.CountPendingDecisionsForCase(ctx, caseID)
+	if err != nil || cnt > 0 {
+		return
+	}
+	now := time.Now().UTC()
+	for attempt := 0; attempt < 3; attempt++ {
+		c, gErr := m.store.GetCase(ctx, caseID)
+		if gErr != nil || c.Status != core.CaseStatusWaitingUser {
+			return
+		}
+		c.Status = core.CaseStatusOpen
+		c.LastEventAt = now
+		if _, uErr := m.store.UpdateCase(ctx, c); uErr == nil {
+			m.publishWorldUpdated(c.Zone, c.ID, "decision_"+reason)
+			return
+		} else if !errors.Is(uErr, store.ErrVersionConflict) {
+			return
+		}
+	}
 }
 
 // DismissAllPendingDecisions implements Smart Pending Rule 3:
@@ -882,12 +911,17 @@ func (m *Manager) DismissAllPendingDecisions(ctx context.Context, sessionID stri
 	}
 	now := time.Now().UTC()
 	count := 0
+	seenCases := make(map[string]bool)
 	for _, c := range pending {
 		c.State = core.DecisionStateDismissed
 		c.ResolvedAt = &now
 		if won, uErr := m.store.UpdateDecisionCardIfState(ctx, c, []string{core.DecisionStatePending}); uErr == nil && won {
 			m.emitDecisionUpdate(c)
 			count++
+			if cid := strings.TrimSpace(c.CaseID); cid != "" && !seenCases[cid] {
+				seenCases[cid] = true
+				m.reconcileCaseAfterDecisionChange(ctx, c, "dismissed_all")
+			}
 		}
 	}
 	return count, nil
@@ -925,6 +959,7 @@ func (m *Manager) ApplySmartPendingOnUserPrompt(ctx context.Context, sessionID, 
 			}
 			if won {
 				m.emitDecisionUpdate(card)
+				m.reconcileCaseAfterDecisionChange(ctx, card, "custom")
 			} else if cur, gErr := m.store.GetDecisionCard(ctx, card.ID); gErr == nil {
 				card = cur
 			}
@@ -965,6 +1000,7 @@ func (m *Manager) ApplySmartPendingOnUserPrompt(ctx context.Context, sessionID, 
 				return nil, nil
 			}
 			m.emitDecisionUpdate(card)
+			m.reconcileCaseAfterDecisionChange(ctx, card, "receded")
 			return &card, nil
 
 		case core.EventUserMessage, core.EventWorkerDelta:
@@ -1066,9 +1102,9 @@ func batchCallbackText(batchID string, items []core.DelegationTask) string {
 			i+1, it.PresetAvatar, it.PresetName, it.ChildSessionID, it.Status,
 			truncateRunes(it.Task, 120), truncateRunes(body, 1400))
 	}
-	b.WriteString("请立刻基于以上全部并行专家的真实结果做一次统一收口：\n" +
-		"1. 提炼清晰的结构化总结论（每项 1~2 行：核心根因/审查结论 + 关键证据）；\n" +
-		"2. 务必调用一次 `axon super reply --title \"...\" --opt \"方案1\" --opt \"方案2\" --ack-opt \"确认知悉并归档\" \"结构化汇总内容\"` 发出最终决策卡（纯归档确认按钮请用 `--ack-opt`，点击后静默归档不重复唤醒主脑），这张卡片会同步推送到用户的飞书与 Web 界面供直接点选或回复。")
+	b.WriteString("请基于以上全部并行专家的真实结果做一次统一收口：\n" +
+		"1. 提炼清晰的结构化总结论（每项 1~2 行：核心根因/审查结论 + 关键证据/任务ID）；\n" +
+		"2. **仅当存在 2~3 个互斥方案需用户拍板或高风险确认时**，调用 `axon super reply --title \"...\" --opt \"方案1\" --opt \"方案2\" --ack-opt \"确认知悉并归档\" \"结构化汇总内容\"` 发出决策卡；若仅为已恢复通知、只读结论汇报或无需用户选择的常规收口，直接用精炼文本回复即可。")
 
 	return b.String()
 }

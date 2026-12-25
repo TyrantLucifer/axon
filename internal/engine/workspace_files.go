@@ -128,7 +128,11 @@ func (m *Manager) RecordInboxItem(ctx context.Context, item core.InboxItem) erro
 	if inserted && !item.AISummarized {
 		m.maybeAutoSummarizeInboxAsync(item.ID)
 	}
-	if inserted && (item.Level == core.TriageP0 || item.Level == core.TriageP1) {
+	// Only true external monitoring alerts auto-create P0/P1 incident cases;
+	// owner self-commands (e.g. `[群自发指令 ...]` / `selfcmd:*`) are normal work requests, never P1 incidents.
+	isSelfCmd := strings.HasPrefix(strings.TrimSpace(item.ID), "selfcmd:") ||
+		strings.HasPrefix(strings.TrimSpace(item.Title), "[群自发指令")
+	if inserted && !isSelfCmd && (item.Level == core.TriageP0 || item.Level == core.TriageP1) {
 		payload, _ := json.Marshal(worldSignalPayload{
 			Title:         item.Title,
 			Summary:       item.Summary,

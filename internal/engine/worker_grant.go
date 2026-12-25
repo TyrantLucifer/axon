@@ -99,7 +99,8 @@ func (g *WorkerGrantManager) Issue(sessionID, workerName, zone, trustTier string
 	return grant
 }
 
-// Validate verifies a bearer token and checks its expiration.
+// Validate verifies a bearer token, checks its expiration, and ensures it matches the latest
+// generation for the session so pre-rollover or pre-switch credentials cannot be replayed.
 func (g *WorkerGrantManager) Validate(token string) (WorkerGrant, bool) {
 	tok := strings.TrimSpace(token)
 	if tok == "" {
@@ -107,9 +108,14 @@ func (g *WorkerGrantManager) Validate(token string) (WorkerGrant, bool) {
 	}
 	g.mu.RLock()
 	grant, ok := g.byToken[tok]
+	latestGen := g.genBySess[grant.SessionID]
 	now := g.nowFn()
 	g.mu.RUnlock()
 	if !ok {
+		return WorkerGrant{}, false
+	}
+	if latestGen > 0 && grant.Generation != latestGen {
+		g.RevokeToken(tok)
 		return WorkerGrant{}, false
 	}
 	if !now.Before(grant.ExpiresAt) {
@@ -118,6 +124,41 @@ func (g *WorkerGrantManager) Validate(token string) (WorkerGrant, bool) {
 	}
 	grant.Scopes = append([]string(nil), grant.Scopes...)
 	return grant, true
+}
+
+// TouchSession slides the expiration window forward for all active latest-generation grants
+// bound to sessionID so long-lived persistent handles (>24h, e.g. SuperBrain) never lose MCP access.
+func (g *WorkerGrantManager) TouchSession(sessionID string) int {
+	sessionID = strings.TrimSpace(sessionID)
+	if sessionID == "" {
+		return 0
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	set := g.bySession[sessionID]
+	if len(set) == 0 {
+		return 0
+	}
+	latestGen := g.genBySess[sessionID]
+	now := g.nowFn()
+	nextExpiry := now.Add(g.ttl)
+	renewed := 0
+	for tok := range set {
+		grant, ok := g.byToken[tok]
+		if !ok {
+			delete(set, tok)
+			continue
+		}
+		if latestGen > 0 && grant.Generation != latestGen {
+			delete(g.byToken, tok)
+			delete(set, tok)
+			continue
+		}
+		grant.ExpiresAt = nextExpiry
+		g.byToken[tok] = grant
+		renewed++
+	}
+	return renewed
 }
 
 // RevokeToken invalidates a single WorkerGrant token immediately.
@@ -170,6 +211,14 @@ func (m *Manager) IssueWorkerGrant(sessionID, workerName, zone string) WorkerGra
 	}
 	tier := m.GetRoutingPolicy().EngineTrustTier(workerName)
 	return m.workerGrants.Issue(sessionID, workerName, zone, tier, nil)
+}
+
+// TouchSessionWorkerGrants refreshes TTL for active latest-generation grants of a live session handle.
+func (m *Manager) TouchSessionWorkerGrants(sessionID string) {
+	if m.workerGrants == nil {
+		return
+	}
+	m.workerGrants.TouchSession(sessionID)
 }
 
 // RevokeSessionWorkerGrants invalidates all WorkerGrants for sessionID.

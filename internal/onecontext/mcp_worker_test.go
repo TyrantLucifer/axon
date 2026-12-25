@@ -443,6 +443,13 @@ func TestWorkerMCPFrontmatterInjectionAndExternalCorpRecallBlocked(t *testing.T)
 		t.Fatalf("new vault: %v", err)
 	}
 
+	if err := st.CreateSession(context.Background(), core.Session{
+		ID:    "sess_personal_1",
+		Title: "Personal Worker",
+		Zone:  "personal",
+	}); err != nil {
+		t.Fatalf("create personal session: %v", err)
+	}
 	if err := st.UpsertSummary(context.Background(), "ext:codex:corp-1", "Corp Incident", "corp", "secret corp token xyz"); err != nil {
 		t.Fatalf("upsert corp summary: %v", err)
 	}

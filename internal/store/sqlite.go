@@ -268,6 +268,9 @@ CREATE TABLE IF NOT EXISTS dismissed_external_sessions (
 	if err := s.migrateTimelineTables(); err != nil {
 		return err
 	}
+	if err := s.migrateKnowledgeChunks(); err != nil {
+		return err
+	}
 	if err := s.migrateDreamTables(); err != nil {
 		return err
 	}
@@ -293,6 +296,9 @@ CREATE TABLE IF NOT EXISTS dismissed_external_sessions (
 		return err
 	}
 	if err := s.migrateWorldTables(); err != nil {
+		return err
+	}
+	if err := s.migrateOutcomeTables(); err != nil {
 		return err
 	}
 	if err := s.migrateOutboundTables(); err != nil {
@@ -1202,6 +1208,12 @@ func (s *Store) DeleteSession(ctx context.Context, id string) error {
 	}
 	_, _ = tx.ExecContext(ctx, `DELETE FROM session_summaries WHERE session_id = ?`, id)
 	_, _ = tx.ExecContext(ctx, `DELETE FROM session_summaries_fts WHERE session_id = ?`, id)
+	if _, err := tx.ExecContext(ctx, `DELETE FROM turn_outcomes_fts WHERE outcome_id IN (SELECT id FROM turn_outcomes WHERE session_id = ?)`, id); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM turn_outcomes WHERE session_id = ?`, id); err != nil {
+		return err
+	}
 	if _, err := tx.ExecContext(ctx, `DELETE FROM deferred_prompts WHERE session_id = ?`, id); err != nil {
 		return err
 	}

@@ -16,6 +16,7 @@ import (
 	"github.com/TyrantLucifer/axon/internal/core"
 	"github.com/TyrantLucifer/axon/internal/onecontext"
 	"github.com/TyrantLucifer/axon/internal/store"
+	"github.com/TyrantLucifer/axon/internal/surface"
 )
 
 const dreamSystemPrompt = `你是个人 AI 研发中枢 Axon 的「四阶段记忆复盘与技能进化」引擎（AutoDream）。
@@ -372,12 +373,79 @@ func (m *Manager) RunDream(ctx context.Context, trigger string, lookbackHrs int)
 		})
 	}
 
+	// Guardrail: Dream may auto-create brand-new topics, but any modification/merge/archive
+	// of an EXISTING authoritative OneMemory topic is queued into memory_proposals for owner approval
+	// so truncated 600-rune previews can never silently clobber curated knowledge.
 	if m.vault != nil && len(ops) > 0 {
-		applied := m.applyMemoryOps(ctx, ops, relatedNotes, isPersonalUtil, false, false)
-		run.MemoriesWritten += applied.created
-		run.MemoriesMerged += applied.merged
-		run.MemoriesArchived += applied.archived
-		run.MemoriesDropped += applied.dropped
+		var autoCreateOps []memoryOpSpec
+		for _, op := range ops {
+			action := strings.ToLower(strings.TrimSpace(op.Op))
+			cleanTopic := onecontext.SanitizeTopic(op.Topic)
+			if cleanTopic == "" || action == "" || action == "noop" || action == "skip" {
+				continue
+			}
+			existing, exists, _ := m.vault.Get(ctx, cleanTopic)
+			// Only brand-new topics with ZERO source_topics (no archival/merging of existing notes)
+			// may auto-create; any op touching existing topics or source_topics goes to memory_proposals.
+			if action == "create" && !exists && len(op.SourceTopics) == 0 {
+				autoCreateOps = append(autoCreateOps, op)
+				continue
+			}
+			if (exists || len(op.SourceTopics) > 0) && m.store != nil {
+				targetName := cleanTopic
+				if exists {
+					targetName = existing.Topic
+				}
+				if dup, _ := m.store.HasPendingMemoryProposal(ctx, targetName); dup {
+					continue
+				}
+				if exists && (existing.Meta.Pinned || onecontext.IsSystemKind(existing.Meta.Kind)) {
+					run.MemoriesDropped++
+					continue
+				}
+				scope := onecontext.NormalizeScope(op.Scope)
+				if exists && onecontext.NormalizeScope(existing.Meta.Scope) == onecontext.ScopeCorp {
+					scope = onecontext.ScopeCorp
+				}
+				for _, src := range op.SourceTopics {
+					if srcNote, ok, _ := m.vault.Get(ctx, onecontext.SanitizeTopic(src)); ok &&
+						onecontext.NormalizeScope(srcNote.Meta.Scope) == onecontext.ScopeCorp {
+						scope = onecontext.ScopeCorp
+					}
+				}
+				if isPersonalUtil && scope == onecontext.ScopeCorp {
+					run.MemoriesDropped++
+					continue
+				}
+				kind := onecontext.NormalizeKind(op.Kind)
+				if kind == onecontext.KindNote && exists && existing.Meta.Kind != "" {
+					kind = existing.Meta.Kind
+				}
+				mp := core.MemoryProposal{
+					ID:           newPrefixedID("mpr"),
+					DreamRunID:   run.ID,
+					Op:           action,
+					TargetTopic:  targetName,
+					SourceTopics: op.SourceTopics,
+					Scope:        scope,
+					Kind:         kind,
+					Rationale:    truncateRunes(strings.TrimSpace(op.Reason), 240),
+					ProposedBody: strings.TrimSpace(op.Content),
+					Status:       "pending",
+					CreatedAt:    time.Now().UTC(),
+				}
+				if err := m.store.InsertMemoryProposal(ctx, mp); err == nil {
+					run.ProposalsCreated++
+				}
+			}
+		}
+		if len(autoCreateOps) > 0 {
+			applied := m.applyMemoryOps(ctx, autoCreateOps, relatedNotes, isPersonalUtil, false, false)
+			run.MemoriesWritten += applied.created
+			run.MemoriesMerged += applied.merged
+			run.MemoriesArchived += applied.archived
+			run.MemoriesDropped += applied.dropped
+		}
 	}
 
 	// Advance per-session incremental cursors ONLY after Dream succeeds so failed runs can retry safely.
@@ -484,6 +552,96 @@ func (m *Manager) AcceptSkillProposal(ctx context.Context, proposalID, overrideC
 // DismissSkillProposal marks a Skill proposal dismissed so it no longer surfaces as pending.
 func (m *Manager) DismissSkillProposal(ctx context.Context, proposalID string) (core.SkillProposal, error) {
 	return m.store.ResolveSkillProposal(ctx, proposalID, "dismissed")
+}
+
+// ListMemoryProposals returns Dream-generated authoritative memory edit proposals.
+func (m *Manager) ListMemoryProposals(ctx context.Context, status string, limit int) ([]core.MemoryProposal, error) {
+	if m.store == nil {
+		return []core.MemoryProposal{}, nil
+	}
+	return m.store.ListMemoryProposals(ctx, status, limit)
+}
+
+// AcceptMemoryProposal applies an owner-approved MemoryProposal to OneMemory and resolves it.
+func (m *Manager) AcceptMemoryProposal(ctx context.Context, proposalID, overrideBody string) (core.MemoryProposal, error) {
+	if m.store == nil || m.vault == nil {
+		return core.MemoryProposal{}, fmt.Errorf("memory store or vault not initialized")
+	}
+	prop, err := m.store.GetMemoryProposal(ctx, proposalID)
+	if err != nil {
+		return core.MemoryProposal{}, err
+	}
+	if prop.Status != "pending" {
+		return prop, nil
+	}
+	body := strings.TrimSpace(overrideBody)
+	if body == "" {
+		body = prop.ProposedBody
+	}
+	switch strings.ToLower(strings.TrimSpace(prop.Op)) {
+	case "archive", "delete":
+		existing, exists, gErr := m.vault.Get(ctx, prop.TargetTopic)
+		if gErr != nil {
+			return core.MemoryProposal{}, gErr
+		}
+		if exists && (existing.Meta.Pinned || onecontext.IsSystemKind(existing.Meta.Kind)) {
+			return core.MemoryProposal{}, fmt.Errorf("memory topic %q is protected (pinned/system) and cannot be archived", prop.TargetTopic)
+		}
+		if err := m.vault.Archive(ctx, prop.TargetTopic, prop.Rationale, ""); err != nil {
+			return core.MemoryProposal{}, err
+		}
+	default:
+		if existing, exists, gErr := m.vault.Get(ctx, prop.TargetTopic); gErr != nil {
+			return core.MemoryProposal{}, gErr
+		} else if exists && (existing.Meta.Pinned || onecontext.IsSystemKind(existing.Meta.Kind)) {
+			return core.MemoryProposal{}, fmt.Errorf("memory topic %q is protected (pinned/system) and cannot be overwritten", prop.TargetTopic)
+		}
+		finalScope := onecontext.NormalizeScope(prop.Scope)
+		var archivableSources []string
+		for _, src := range prop.SourceTopics {
+			src = strings.TrimSpace(src)
+			if src == "" || strings.EqualFold(src, prop.TargetTopic) {
+				continue
+			}
+			srcNote, ok, gErr := m.vault.Get(ctx, src)
+			if gErr != nil {
+				return core.MemoryProposal{}, gErr
+			}
+			if !ok {
+				continue
+			}
+			if onecontext.NormalizeScope(srcNote.Meta.Scope) == onecontext.ScopeCorp {
+				finalScope = onecontext.ScopeCorp
+			}
+			// Never archive pinned or operational system source topics.
+			if srcNote.Meta.Pinned || onecontext.IsSystemKind(srcNote.Meta.Kind) {
+				continue
+			}
+			archivableSources = append(archivableSources, srcNote.Topic)
+		}
+		if err := m.UpsertMemoryDetailed(ctx, surface.UpsertMemoryRequest{
+			Topic:   prop.TargetTopic,
+			Content: body,
+			Scope:   finalScope,
+			Kind:    prop.Kind,
+		}); err != nil {
+			return core.MemoryProposal{}, err
+		}
+		for _, src := range archivableSources {
+			if err := m.vault.Archive(ctx, src, "已合并至 "+prop.TargetTopic, prop.TargetTopic); err != nil {
+				return core.MemoryProposal{}, fmt.Errorf("archive merged source %q: %w", src, err)
+			}
+		}
+	}
+	return m.store.ResolveMemoryProposal(ctx, proposalID, "accepted")
+}
+
+// DismissMemoryProposal marks a MemoryProposal dismissed without touching OneMemory.
+func (m *Manager) DismissMemoryProposal(ctx context.Context, proposalID string) (core.MemoryProposal, error) {
+	if m.store == nil {
+		return core.MemoryProposal{}, fmt.Errorf("store not initialized")
+	}
+	return m.store.ResolveMemoryProposal(ctx, proposalID, "dismissed")
 }
 
 func (m *Manager) buildIncrementalDreamDigest(

@@ -239,3 +239,39 @@ func (s *Store) DeleteFeishuSessionBindingsBySession(ctx context.Context, sessio
 	_, err := s.db.ExecContext(ctx, `DELETE FROM feishu_session_bindings WHERE session_id = ?`, sessionID)
 	return err
 }
+
+// ResolveSessionPublicGroup determines authoritatively from server-persisted session metadata,
+// feishu_session_bindings.public_mode, and feishu_workspaces.chat_mode whether sessionID belongs
+// to a shared public group chat, returning its verified source chat_id.
+func (s *Store) ResolveSessionPublicGroup(ctx context.Context, sessionID string) (isPublic bool, chatID string, err error) {
+	sessionID = strings.TrimSpace(sessionID)
+	if sessionID == "" {
+		return false, "", ErrNotFound
+	}
+	sess, err := s.GetSession(ctx, sessionID)
+	if err != nil {
+		return false, "", err
+	}
+	if sess.FeishuBinding != nil {
+		chatID = strings.TrimSpace(sess.FeishuBinding.ChatID)
+	}
+	// 1. Check authoritative public_mode persisted in feishu_session_bindings.
+	var pubCount int
+	if qErr := s.rdb().QueryRowContext(ctx,
+		`SELECT COUNT(1) FROM feishu_session_bindings WHERE session_id = ? AND public_mode != 0`,
+		sessionID,
+	).Scan(&pubCount); qErr == nil && pubCount > 0 {
+		isPublic = true
+	}
+	// 2. Check legacy group title prefix.
+	if !isPublic && strings.HasPrefix(strings.TrimSpace(sess.Title), "[群·") {
+		isPublic = true
+	}
+	// 3. Check feishu_workspaces chat_mode == "group".
+	if !isPublic && chatID != "" {
+		if ws, ok, wErr := s.GetFeishuWorkspace(ctx, chatID); wErr == nil && ok && strings.EqualFold(ws.ChatMode, "group") {
+			isPublic = true
+		}
+	}
+	return isPublic, chatID, nil
+}

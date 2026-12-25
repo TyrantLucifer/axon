@@ -571,6 +571,18 @@ func (s *MCPServer) toolDefs() []mcpToolDef {
 				"limit": map[string]any{"type": "integer", "description": "Max hits (default 10)"},
 			},
 		},
+	}, mcpToolDef{
+		Name:        "axon_recall",
+		Description: "Fast unified local recall across OneMemory knowledge/concepts/workflows (section chunks), Project repo maps, and verified TurnOutcomes. Automatically enforces zone and group audience boundaries.",
+		InputSchema: map[string]any{
+			"type":     "object",
+			"required": []string{"query"},
+			"properties": map[string]any{
+				"query": map[string]any{"type": "string", "description": "Concept, workflow, task ID, MR number, repo, or keyword to recall"},
+				"scope": map[string]any{"type": "string", "enum": []string{"auto", "knowledge", "project", "history"}, "description": "Recall scope (default auto)"},
+				"limit": map[string]any{"type": "integer", "description": "Max hits per category (default 6)"},
+			},
+		},
 	})
 	if s.outbound != nil {
 		defs = append(defs,
@@ -974,6 +986,30 @@ func (s *MCPServer) callTool(ctx context.Context, name string, args map[string]a
 		if err != nil {
 			return "", err
 		}
+		if s.store != nil {
+			if saved, ok, gErr := s.vault.Get(ctx, topic); gErr == nil && ok {
+				sections := SplitMarkdownSections(saved.Topic, saved.Content, saved.Meta)
+				chunks := make([]core.KnowledgeChunk, 0, len(sections))
+				for _, sec := range sections {
+					aud := sec.Meta.Audience
+					if aud == "" {
+						aud = core.WorldAudiencePrivate
+					}
+					chunks = append(chunks, core.KnowledgeChunk{
+						SourceKind:   "memory",
+						SourceKey:    saved.Topic,
+						SectionTitle: sec.SectionTitle,
+						Scope:        NormalizeScope(sec.Meta.Scope),
+						Audience:     aud,
+						Aliases:      sec.Meta.Aliases,
+						Body:         sec.Body,
+						ContentHash:  sec.ContentHash,
+						UpdatedAt:    saved.UpdatedAt,
+					})
+				}
+				_ = s.store.ReplaceKnowledgeChunks(ctx, "memory", saved.Topic, chunks)
+			}
+		}
 		return fmt.Sprintf("Saved memory topic %q -> %s", topic, path), nil
 
 	case "memory_archive":
@@ -1000,6 +1036,9 @@ func (s *MCPServer) callTool(ctx context.Context, name string, args map[string]a
 		if err := s.vault.Archive(ctx, topic, getString("reason"), getString("superseded_by")); err != nil {
 			return "", err
 		}
+		if s.store != nil {
+			_ = s.store.ReplaceKnowledgeChunks(ctx, "memory", SanitizeTopic(topic), nil)
+		}
 		return fmt.Sprintf("Archived memory topic %q", topic), nil
 
 	case "session_recall":
@@ -1024,26 +1063,218 @@ func (s *MCPServer) callTool(ctx context.Context, name string, args map[string]a
 				fetchLimit = 200
 			}
 		}
-		hits, err := s.store.SearchSummaries(ctx, query, fetchLimit)
-		if err != nil {
-			return "", err
+
+		// Resolve caller audience strictly from server-persisted session metadata and
+		// feishu_session_bindings.public_mode so shared groups can NEVER recall private data.
+		callerIsPublicGroup := false
+		callerChatID := ""
+		if hasWorkerCtx {
+			isPub, cid, cErr := s.store.ResolveSessionPublicGroup(ctx, workerCtx.SessionID)
+			if cErr != nil {
+				raw, _ := json.MarshalIndent([]store.SummaryHit{}, "", "  ")
+				return string(raw), nil
+			}
+			callerIsPublicGroup = isPub
+			callerChatID = cid
+			if callerIsPublicGroup && callerChatID == "" {
+				raw, _ := json.MarshalIndent([]store.SummaryHit{}, "", "  ")
+				return string(raw), nil
+			}
 		}
+
+		// Prioritize deterministic TurnOutcomes (which preserve task IDs, DecisionCard summaries,
+		// and delegation deliverables) before falling back to legacy session_summaries.
+		outcomeZone := ""
 		if isPersonalZone {
-			filtered := make([]store.SummaryHit, 0, min(limit, len(hits)))
-			for _, h := range hits {
-				zone := strings.ToLower(strings.TrimSpace(summaryHitZone(ctx, s.store, h)))
-				// Fail closed for personal workers: never expose corp or unknown-zone summaries.
-				if zone == "" || zone == ScopeCorp {
+			outcomeZone = "personal"
+		}
+		outcomeAud := ""
+		if callerIsPublicGroup {
+			outcomeAud = core.WorldAudiencePublicGroup
+		}
+		seenSess := make(map[string]bool)
+		merged := make([]store.SummaryHit, 0, limit)
+		if outHits, oErr := s.store.SearchTurnOutcomesScoped(ctx, query, outcomeZone, outcomeAud, callerChatID, fetchLimit); oErr == nil {
+			for _, o := range outHits {
+				if isPersonalZone && !strings.EqualFold(strings.TrimSpace(o.Zone), "personal") {
 					continue
 				}
-				filtered = append(filtered, h)
-				if len(filtered) >= limit {
+				if callerIsPublicGroup && (o.Audience != core.WorldAudiencePublicGroup || strings.TrimSpace(o.SourceChatID) != callerChatID) {
+					continue
+				}
+				if seenSess[o.SessionID] {
+					continue
+				}
+				// Skip deleted sessions (never surface orphaned outcomes).
+				sess, sErr := s.store.GetSession(ctx, o.SessionID)
+				if sErr != nil {
+					continue
+				}
+				seenSess[o.SessionID] = true
+				title := o.SessionID
+				if strings.TrimSpace(sess.Title) != "" {
+					title = sess.Title
+				}
+				body := strings.TrimSpace(o.Deliverable)
+				if len(o.Entities) > 0 {
+					body = "[" + strings.Join(o.Entities, ", ") + "] " + body
+				}
+				if body == "" {
+					body = o.UserIntent
+				}
+				merged = append(merged, store.SummaryHit{
+					SessionID: o.SessionID,
+					Title:     title,
+					Summary:   body,
+					Workdir:   sess.RepoPath,
+					Zone:      o.Zone,
+				})
+				if len(merged) >= limit {
 					break
 				}
 			}
-			hits = filtered
 		}
-		raw, _ := json.MarshalIndent(hits, "", "  ")
+
+		if len(merged) < limit {
+			hits, err := s.store.SearchSummaries(ctx, query, fetchLimit)
+			if err != nil && len(merged) == 0 {
+				return "", err
+			}
+			for _, h := range hits {
+				if seenSess[h.SessionID] {
+					continue
+				}
+				if isPersonalZone {
+					zone := strings.ToLower(strings.TrimSpace(summaryHitZone(ctx, s.store, h)))
+					// Fail closed for personal workers: never expose corp or unknown-zone summaries.
+					if zone == "" || zone == ScopeCorp {
+						continue
+					}
+				}
+				if callerIsPublicGroup {
+					hSess, hErr := s.store.GetSession(ctx, h.SessionID)
+					if hErr != nil || hSess.FeishuBinding == nil || strings.TrimSpace(hSess.FeishuBinding.ChatID) != callerChatID {
+						continue
+					}
+				}
+				seenSess[h.SessionID] = true
+				merged = append(merged, h)
+				if len(merged) >= limit {
+					break
+				}
+			}
+		}
+		raw, _ := json.MarshalIndent(merged, "", "  ")
+		return string(raw), nil
+
+	case "axon_recall":
+		if hasWorkerCtx && !workerCtx.HasScope("memory:read") {
+			return "", fmt.Errorf("worker grant does not permit memory:read")
+		}
+		query := strings.TrimSpace(getString("query"))
+		if query == "" {
+			return "", fmt.Errorf("query is required")
+		}
+		scopeMode := strings.ToLower(strings.TrimSpace(getString("scope")))
+		if scopeMode == "" {
+			scopeMode = "auto"
+		}
+		limit := getInt("limit", 6)
+		if limit <= 0 || limit > 20 {
+			limit = 6
+		}
+		callerAud := core.WorldAudiencePrivate
+		callerChatID := ""
+		if hasWorkerCtx {
+			isPub, cid, cErr := s.store.ResolveSessionPublicGroup(ctx, workerCtx.SessionID)
+			if cErr != nil {
+				return `{"knowledge":[],"projects":[],"history":[]}`, nil
+			}
+			callerChatID = cid
+			if isPub {
+				callerAud = "group"
+				if callerChatID == "" {
+					return `{"knowledge":[],"projects":[],"history":[]}`, nil
+				}
+			}
+		}
+		allowedScopeSet := make(map[string]bool, len(allowedScopes))
+		for _, sc := range allowedScopes {
+			allowedScopeSet[sc] = true
+		}
+		respObj := map[string]any{
+			"knowledge": []map[string]any{},
+			"projects":  []map[string]any{},
+			"history":   []map[string]any{},
+		}
+		if scopeMode == "auto" || scopeMode == "knowledge" || scopeMode == "project" {
+			if chunks, cErr := s.store.SearchKnowledgeChunksFTS(ctx, query, allowedScopes, callerAud, limit*2); cErr == nil {
+				var kn, pr []map[string]any
+				for _, ch := range chunks {
+					if ch.SourceKind == "memory" {
+						// Live-verify active note status and current scope/audience before returning.
+						live, ok, lErr := s.vault.Get(ctx, ch.SourceKey)
+						if lErr != nil || !ok || !allowedScopeSet[NormalizeScope(live.Meta.Scope)] {
+							continue
+						}
+						if callerAud == "group" && !strings.EqualFold(strings.TrimSpace(live.Meta.Audience), "group") {
+							continue
+						}
+					}
+					entry := map[string]any{
+						"key":           ch.SourceKey,
+						"section_title": ch.SectionTitle,
+						"scope":         ch.Scope,
+						"aliases":       ch.Aliases,
+						"snippet":       ch.Body,
+					}
+					if ch.SourceKind == "project" && (scopeMode == "auto" || scopeMode == "project") && len(pr) < limit {
+						if _, pErr := s.store.GetProject(ctx, ch.SourceKey); pErr != nil {
+							continue
+						}
+						pr = append(pr, entry)
+					} else if ch.SourceKind == "memory" && (scopeMode == "auto" || scopeMode == "knowledge") && len(kn) < limit {
+						entry["full_pointer"] = fmt.Sprintf("memory_get(topic=%s)", ch.SourceKey)
+						kn = append(kn, entry)
+					}
+				}
+				if kn != nil {
+					respObj["knowledge"] = kn
+				}
+				if pr != nil {
+					respObj["projects"] = pr
+				}
+			}
+		}
+		if scopeMode == "auto" || scopeMode == "history" {
+			outZone := ""
+			if isPersonalZone {
+				outZone = "personal"
+			}
+			outAud := ""
+			if callerAud == "group" {
+				outAud = core.WorldAudiencePublicGroup
+			}
+			if outs, oErr := s.store.SearchTurnOutcomesScoped(ctx, query, outZone, outAud, callerChatID, limit); oErr == nil {
+				var hist []map[string]any
+				for _, o := range outs {
+					if _, sErr := s.store.GetSession(ctx, o.SessionID); sErr != nil {
+						continue
+					}
+					hist = append(hist, map[string]any{
+						"session_id":  o.SessionID,
+						"entities":    o.Entities,
+						"user_intent": o.UserIntent,
+						"deliverable": o.Deliverable,
+						"created_at":  o.CreatedAt.Format(time.RFC3339),
+					})
+				}
+				if hist != nil {
+					respObj["history"] = hist
+				}
+			}
+		}
+		raw, _ := json.MarshalIndent(respObj, "", "  ")
 		return string(raw), nil
 
 	default:

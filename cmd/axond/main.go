@@ -408,6 +408,7 @@ func main() {
 
 	<-ctx.Done()
 	log.Println("axond shutting down...")
+	feishuBridge.Close()
 	upgrader.Close()
 	apiSrv.Close()
 	_ = mgr.Close()

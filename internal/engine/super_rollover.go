@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
+	"strconv"
 	"strings"
 	"time"
 
@@ -14,7 +16,7 @@ import (
 
 const (
 	// SuperRolloverSoftCapTokens triggers lossless rollover before huge-window models enter context rot.
-	SuperRolloverSoftCapTokens = 450000
+	SuperRolloverSoftCapTokens = 200000
 	// SuperRolloverThresholdPct triggers lossless rollover once utilization reaches 75%.
 	SuperRolloverThresholdPct = 75.0
 
@@ -23,6 +25,15 @@ const (
 	superRolloverDialogueWindow   = 24 * time.Hour
 	superRolloverDialogueMaxRunes = 16000
 )
+
+func configuredSuperRolloverSoftCapTokens() int64 {
+	if raw := strings.TrimSpace(os.Getenv("AXON_SUPER_ROLLOVER_SOFT_CAP_TOKENS")); raw != "" {
+		if n, err := strconv.ParseInt(raw, 10, 64); err == nil && n >= 50000 {
+			return n
+		}
+	}
+	return SuperRolloverSoftCapTokens
+}
 
 // PerformSuperRollover atomically rolls a SuperBrain session onto a fresh physical native generation
 // with zero deadlocks and zero loss of NativeSessionID if persistence fails (P1-6).
@@ -133,7 +144,7 @@ func (m *Manager) PerformSuperRollover(ctx context.Context, sessionID, trigger s
 		return core.SuperRolloverSnapshot{}, err
 	}
 
-	handoffCtx := m.buildRolloverHandoffContext(ctx, committed)
+	handoffCtx := m.buildRolloverHandoffContext(ctx, sess, committed)
 
 	// Only AFTER DB commit succeeds: detach oldHandle and install next-generation handoff under slot.mu,
 	// then close oldHandle strictly OUTSIDE slot.mu to guarantee zero deadlock.
@@ -141,11 +152,13 @@ func (m *Manager) PerformSuperRollover(ctx context.Context, sessionID, trigger s
 	oldHandle := slot.handle
 	slot.handle = nil
 	slot.handoff = handoffCtx
+	slot.lastDeliveredOutcomeAt = committed.CreatedAt
 	slot.mu.Unlock()
 
 	if oldHandle != nil {
 		_ = oldHandle.Close()
 	}
+	m.RevokeSessionWorkerGrants(sessionID)
 
 	notice := fmt.Sprintf("🔄 中枢主脑已完成无损上下文轮换（第 %d 代，触发：%s，原上下文 %.0f%%，活跃事项 %d 项），下轮将以纯净上下文无缝续聊。",
 		committed.Generation, committed.Trigger, committed.ContextPercent, len(committed.ActiveCaseIDs))
@@ -181,7 +194,7 @@ func (m *Manager) maybeAutoRolloverSuper(sessionID string) {
 	}
 
 	ctxPct, ctxTokens := m.estimateSuperContextUsage(ctx, sessionID)
-	if ctxPct < SuperRolloverThresholdPct && ctxTokens < SuperRolloverSoftCapTokens {
+	if ctxPct < SuperRolloverThresholdPct && ctxTokens < configuredSuperRolloverSoftCapTokens() {
 		return
 	}
 
@@ -273,7 +286,7 @@ func (m *Manager) estimateSuperContextUsage(ctx context.Context, sessionID strin
 	return 0, 0
 }
 
-func (m *Manager) buildRolloverHandoffContext(ctx context.Context, snap core.SuperRolloverSnapshot) string {
+func (m *Manager) buildRolloverHandoffContext(ctx context.Context, sess core.Session, snap core.SuperRolloverSnapshot) string {
 	var b strings.Builder
 	b.WriteString("[Axon Core 中枢主脑已就绪]\n")
 	fmt.Fprintf(&b, "当前进入第 %d 代纯净上下文（zone=%s）。请遵循当前目录 ROUTER.md 规范并无缝延续以下世界模型态势与近期对话。\n\n", snap.Generation, snap.Zone)
@@ -303,6 +316,12 @@ func (m *Manager) buildRolloverHandoffContext(ctx context.Context, snap core.Sup
 				fmt.Fprintf(&b, "- `%s`（%s · %s/%s · workers=%s）\n", n.ID, n.Name, n.OS, n.Arch, strings.Join(n.Workers, ","))
 			}
 		}
+	}
+	// Preserve Progressive Disclosure OneMemory index across hot rollovers (previously dropped when slot.handoff bypassed buildSessionBaseContext).
+	if memCtx := m.buildMemoryIndexContext(ctx, sess); memCtx != "" {
+		b.WriteString("\n")
+		b.WriteString(memCtx)
+		b.WriteByte('\n')
 	}
 	if ws := strings.TrimSpace(snap.WorldSnapshot); ws != "" {
 		b.WriteString("\n")
@@ -356,11 +375,38 @@ func buildCleanDialogueHorizon(events []core.CanonicalEvent, now time.Time, look
 		switch ev.Type {
 		case core.EventUserMessage:
 			flushAssistant()
+			// Skip internal machine fan-in callback instructions from pretending to be user turns.
+			if ev.SourceSurface == "super_callback" {
+				continue
+			}
 			var p map[string]any
 			if json.Unmarshal(ev.Payload, &p) == nil {
-				cleaned := stripInjectedSystemBlocks(stringField(p, "text"))
+				raw := stringField(p, "text")
+				if strings.HasPrefix(strings.TrimSpace(raw), "[系统汇聚回调") || strings.HasPrefix(strings.TrimSpace(raw), "[系统回调]") {
+					continue
+				}
+				cleaned := stripDelegationAndGuardrailNoise(raw)
 				if cleaned != "" {
 					entries = append(entries, dialogueEntry{role: "User", text: cleaned})
+				}
+			}
+		case core.EventDecisionCard:
+			flushAssistant()
+			var card core.DecisionCard
+			if json.Unmarshal(ev.Payload, &card) == nil && strings.TrimSpace(card.Summary) != "" {
+				label := strings.TrimSpace(card.Title)
+				if label != "" {
+					label = "【决策卡：" + label + "】"
+				}
+				entries = append(entries, dialogueEntry{role: "Decision", text: strings.TrimSpace(label + " " + truncateRunes(card.Summary, 600))})
+			}
+		case core.EventDecisionUpdated:
+			var card core.DecisionCard
+			if json.Unmarshal(ev.Payload, &card) == nil && card.State != core.DecisionStatePending {
+				pick := strings.TrimSpace(card.PickedOption)
+				note := strings.TrimSpace(card.PickedNote)
+				if pick != "" || note != "" {
+					entries = append(entries, dialogueEntry{role: "UserDecision", text: fmt.Sprintf("「%s」选择=%s %s", card.Title, pick, note)})
 				}
 			}
 		case core.EventWorkerDelta:

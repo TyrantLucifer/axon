@@ -317,31 +317,45 @@ func (m *Manager) SummarizeSession(ctx context.Context, sessionID string, force 
 	genTitle = truncateRunes(strings.TrimSpace(genTitle), 44)
 	genSummary = truncateRunes(strings.TrimSpace(genSummary), 140)
 
-	// Re-read latest session state before writing so we never clobber concurrent worker/status changes.
+	// Field-level metadata patch so summarization NEVER clobbers concurrent runtime fields
+	// (status, active worker, native_session_id, updated_at, etc.).
 	latest, err := m.store.GetSession(ctx, sessionID)
 	if err != nil {
 		return sess, err
 	}
+	var patch core.SessionSummaryMetaPatch
 	if genTitle != "" && (force || !latest.TitleLocked) {
 		latest.Title = genTitle
+		t := genTitle
+		patch.Title = &t
 		if force {
 			latest.TitleLocked = false
+			f := false
+			patch.TitleLocked = &f
 		}
 	}
 	if !latest.CategoryLocked && !latest.IsSuper {
 		if genCat != "" {
 			latest.Category = genCat
+			c := genCat
+			patch.Category = &c
 		}
 		if len(genTags) > 0 {
 			latest.Tags = genTags
+			tg := append([]string(nil), genTags...)
+			patch.Tags = &tg
 		}
 	}
 	if latest.ProjectID == "" && !latest.ProjectLocked && !latest.IsSuper && genCat != core.SessionCategoryNoise {
 		if l1ProjectID != "" {
 			latest.ProjectID = l1ProjectID
+			pid := l1ProjectID
+			patch.ProjectID = &pid
 		} else if genProjID != "" && strings.EqualFold(genProjConf, "high") {
 			if _, valid := validProjects[genProjID]; valid {
 				latest.ProjectID = genProjID
+				pid := genProjID
+				patch.ProjectID = &pid
 			}
 		}
 	}
@@ -349,7 +363,9 @@ func (m *Manager) SummarizeSession(ctx context.Context, sessionID string, force 
 		userTurns = 1
 	}
 	latest.SummaryTurnCount = userTurns
-	if err := m.store.UpdateSession(ctx, latest); err != nil {
+	stc := userTurns
+	patch.SummaryTurnCount = &stc
+	if err := m.store.UpdateSessionSummaryMeta(ctx, sessionID, patch); err != nil {
 		return sess, err
 	}
 	if genSummary != "" {
@@ -484,6 +500,7 @@ func countUserTurns(events []core.CanonicalEvent) int {
 func buildSummaryDigest(sess core.Session, projName string, events []core.CanonicalEvent) (string, int) {
 	var users []string
 	var assistants []string
+	var decisions []string
 	var curAgent strings.Builder
 	var files []string
 	seenFiles := map[string]bool{}
@@ -503,15 +520,32 @@ func buildSummaryDigest(sess core.Session, projName string, events []core.Canoni
 		switch ev.Type {
 		case core.EventUserMessage:
 			flushAgent()
-			txt := strings.TrimSpace(stringField(p, "text"))
+			if ev.SourceSurface == "super_callback" {
+				continue
+			}
+			txt := stripDelegationAndGuardrailNoise(stringField(p, "text"))
 			if txt != "" {
 				users = append(users, txt)
+			}
+		case core.EventDecisionCard:
+			flushAgent()
+			var card core.DecisionCard
+			if json.Unmarshal(ev.Payload, &card) == nil && strings.TrimSpace(card.Summary) != "" {
+				decisions = append(decisions, fmt.Sprintf("【决策卡：%s】%s", strings.TrimSpace(card.Title), truncateRunes(compactSpaces(card.Summary), 360)))
+			}
+		case core.EventDecisionUpdated:
+			var card core.DecisionCard
+			if json.Unmarshal(ev.Payload, &card) == nil && card.State != core.DecisionStatePending {
+				if strings.TrimSpace(card.PickedOption) != "" || strings.TrimSpace(card.PickedNote) != "" {
+					decisions = append(decisions, fmt.Sprintf("【决策确认：%s】%s %s", strings.TrimSpace(card.Title), strings.TrimSpace(card.PickedOption), strings.TrimSpace(card.PickedNote)))
+				}
 			}
 		case core.EventWorkerDelta:
 			if d := stringField(p, "delta"); d != "" {
 				curAgent.WriteString(d)
 			}
 		case core.EventWorkerToolCall:
+			flushAgent()
 			if fp := strings.TrimSpace(stringField(p, "path")); fp != "" && len(files) < 6 {
 				base := filepath.Base(fp)
 				if !seenFiles[base] {
@@ -525,9 +559,13 @@ func buildSummaryDigest(sess core.Session, projName string, events []core.Canoni
 	}
 	flushAgent()
 
-	if len(users) == 0 && len(assistants) == 0 {
+	if len(users) == 0 && len(assistants) == 0 && len(decisions) == 0 {
 		return "", 0
 	}
+
+	// Prefer post-tool final conclusion rather than pre-tool narration.
+	finalConclusion := extractPostToolConclusionAllowShort(events, 700)
+	entities := extractDeterministicEntities(sess.Title, strings.Join(users, " "), finalConclusion, strings.Join(decisions, " "))
 
 	var b strings.Builder
 	if projName != "" {
@@ -536,11 +574,14 @@ func buildSummaryDigest(sess core.Session, projName string, events []core.Canoni
 	if sess.Title != "" {
 		fmt.Fprintf(&b, "原标题：%s\n", truncateRunes(sess.Title, 80))
 	}
+	if len(entities) > 0 {
+		fmt.Fprintf(&b, "关键实体（请在摘要中优先保留任务号/MR/模块）：%s\n", strings.Join(entities, ", "))
+	}
 	if len(files) > 0 {
 		fmt.Fprintf(&b, "涉及文件：%s\n", strings.Join(files, ", "))
 	}
 
-	b.WriteString("\n【用户核心诉求】\n")
+	b.WriteString("\n【用户核心诉求（已清洗系统/红线模板）】\n")
 	if len(users) > 0 {
 		fmt.Fprintf(&b, "首轮：%s\n", truncateRunes(compactSpaces(users[0]), 360))
 		if len(users) >= 3 {
@@ -551,14 +592,23 @@ func buildSummaryDigest(sess core.Session, projName string, events []core.Canoni
 		}
 	}
 
-	if len(assistants) > 0 {
-		b.WriteString("\n【助手分析与结论】\n")
-		if len(assistants) == 1 {
-			fmt.Fprintf(&b, "%s\n", truncateRunes(compactSpaces(assistants[0]), 700))
-		} else {
-			fmt.Fprintf(&b, "早期结论：%s\n", truncateRunes(compactSpaces(assistants[0]), 320))
-			fmt.Fprintf(&b, "最新结论：%s\n", truncateRunes(compactSpaces(assistants[len(assistants)-1]), 520))
+	if len(decisions) > 0 {
+		b.WriteString("\n【决策卡与最终拍板结论】\n")
+		startIdx := 0
+		if len(decisions) > 3 {
+			startIdx = len(decisions) - 3
 		}
+		for _, d := range decisions[startIdx:] {
+			fmt.Fprintf(&b, "- %s\n", d)
+		}
+	}
+
+	if finalConclusion != "" {
+		b.WriteString("\n【助手最终结论】\n")
+		fmt.Fprintf(&b, "%s\n", truncateRunes(compactSpaces(finalConclusion), 700))
+	} else if len(assistants) > 0 {
+		b.WriteString("\n【助手分析与结论】\n")
+		fmt.Fprintf(&b, "%s\n", truncateRunes(compactSpaces(assistants[len(assistants)-1]), 600))
 	}
 
 	return b.String(), len(users)

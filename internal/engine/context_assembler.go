@@ -93,18 +93,28 @@ func (a *defaultContextAssembler) AssembleBrainContext(ctx context.Context, zone
 		otherActive []core.Case
 		closed24h   []core.Case
 	)
+	const (
+		maxUrgentCases = 12
+		maxOtherActive = 10
+		maxClosed24h   = 6
+	)
 	for _, c := range allCases {
 		if c.Status.IsActive() {
-			if c.Status == core.CaseStatusWaitingUser || c.Priority == "P0" || c.Priority == "P1" {
-				urgentCases = append(urgentCases, c)
-			} else if c.LastEventAt.IsZero() || !c.LastEventAt.Before(cutoff72h) {
-				if len(otherActive) < 25 {
+			// Apply recency attention decay for non-waiting items; waiting_user and recent P0/P1 get priority,
+			// capped strictly so WorldSnapshot stays compact (< 6KB) instead of ballooning to 25KB+.
+			isFresh72h := c.LastEventAt.IsZero() || !c.LastEventAt.Before(cutoff72h)
+			if c.Status == core.CaseStatusWaitingUser || ((c.Priority == "P0" || c.Priority == "P1") && isFresh72h) {
+				if len(urgentCases) < maxUrgentCases {
+					urgentCases = append(urgentCases, c)
+				}
+			} else if isFresh72h {
+				if len(otherActive) < maxOtherActive {
 					otherActive = append(otherActive, c)
 				}
 			}
 			continue
 		}
-		if len(closed24h) < 10 && !c.LastEventAt.Before(cutoff24h) {
+		if len(closed24h) < maxClosed24h && !c.LastEventAt.Before(cutoff24h) {
 			closed24h = append(closed24h, c)
 		}
 	}
@@ -125,7 +135,7 @@ func (a *defaultContextAssembler) AssembleBrainContext(ctx context.Context, zone
 
 	if len(urgentCases) == 0 && len(otherActive) == 0 && len(closed24h) == 0 {
 		b.WriteString("（当前分区暂无活跃或近期事项）\n")
-		return strings.TrimSpace(b.String()), activeIDs, nil
+		return truncateRunes(strings.TrimSpace(b.String()), 5500), activeIDs, nil
 	}
 
 	formatCaseLine := func(c core.Case) string {
@@ -185,7 +195,7 @@ func (a *defaultContextAssembler) AssembleBrainContext(ctx context.Context, zone
 		}
 	}
 
-	return strings.TrimSpace(b.String()), activeIDs, nil
+	return truncateRunes(strings.TrimSpace(b.String()), 5500), activeIDs, nil
 }
 
 // HydrateSessionContext recalls 1-2 highly relevant active Cases for a newly started non-super session.

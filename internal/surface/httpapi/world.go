@@ -23,6 +23,7 @@ type worldController interface {
 	MergeWorldCases(ctx context.Context, sourceCaseID, targetCaseID string, rel core.CaseRelationType, evidence string) error
 	AskWorldSession(ctx context.Context, sessionID, question string) error
 	ListSuperRollovers(ctx context.Context, sessionID string, limit int) ([]core.SuperRolloverSnapshot, error)
+	ReprocessSuperAgentV3Data(ctx context.Context, days int, staleDays int) (map[string]any, error)
 }
 
 func (s *Server) handleWorldSubroutes(w http.ResponseWriter, r *http.Request) {
@@ -49,6 +50,24 @@ func (s *Server) handleWorldSubroutes(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		writeJSON(w, http.StatusOK, ov)
+		return
+
+	case "reprocess":
+		if r.Method != http.MethodPost {
+			writeErr(w, http.StatusMethodNotAllowed, "method not allowed")
+			return
+		}
+		var req struct {
+			Days      int `json:"days,omitempty"`
+			StaleDays int `json:"stale_days,omitempty"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		res, err := wc.ReprocessSuperAgentV3Data(r.Context(), req.Days, req.StaleDays)
+		if err != nil {
+			writeErr(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		writeJSON(w, http.StatusOK, res)
 		return
 
 	case "cases":

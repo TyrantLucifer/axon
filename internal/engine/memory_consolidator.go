@@ -319,6 +319,15 @@ func (m *Manager) UpsertMemoryDetailed(ctx context.Context, req surface.UpsertMe
 		if req.ExpiresAt == "" && !req.ClearExpiry && !explicitKeys["expires_at"] {
 			meta.ExpiresAt = existingMeta.ExpiresAt
 		}
+		if !explicitKeys["aliases"] && len(meta.Aliases) == 0 {
+			meta.Aliases = existingMeta.Aliases
+		}
+		if !explicitKeys["injection"] {
+			meta.Injection = existingMeta.Injection
+		}
+		if !explicitKeys["audience"] {
+			meta.Audience = existingMeta.Audience
+		}
 	}
 	if strings.TrimSpace(req.Scope) != "" {
 		meta.Scope = onecontext.NormalizeScope(req.Scope)
@@ -339,6 +348,13 @@ func (m *Manager) UpsertMemoryDetailed(ctx context.Context, req surface.UpsertMe
 	}
 
 	_, err := m.vault.UpsertExact(ctx, topic, body, meta)
+	if err == nil {
+		go func() {
+			sCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+			defer cancel()
+			_, _, _ = m.SyncKnowledgeIndex(sCtx)
+		}()
+	}
 	return err
 }
 
@@ -350,7 +366,11 @@ func (m *Manager) ArchiveMemory(ctx context.Context, topic, reason string) error
 	if strings.TrimSpace(reason) == "" {
 		reason = "手动归档"
 	}
-	return m.vault.Archive(ctx, topic, reason, "")
+	err := m.vault.Archive(ctx, topic, reason, "")
+	if err == nil && m.store != nil {
+		_ = m.store.ReplaceKnowledgeChunks(ctx, "memory", onecontext.SanitizeTopic(topic), nil)
+	}
+	return err
 }
 
 // RestoreMemory restores a previously archived note back into active OneMemory.

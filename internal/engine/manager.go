@@ -54,6 +54,8 @@ type runtimeSlot struct {
 	running               bool
 	dispatching           bool
 	activeRequestID       string
+	activeTurnStartSeq    uint64
+	activeTurnOrigin      string
 	turnGeneration        uint64
 	stoppedTurnGeneration uint64
 	syncWaiters           map[uint64][]*syncWaiterEntry
@@ -67,9 +69,11 @@ type runtimeSlot struct {
 	stallAlertAt          time.Time
 	stallDiagnosis        string
 	stopRequested         bool
-	rolloverInProgress    bool
-	activeBatchID         string
-	queue                 []queuedPromptEntry
+	rolloverInProgress     bool
+	activeBatchID          string
+	injectedKeys           map[string]bool
+	lastDeliveredOutcomeAt time.Time
+	queue                  []queuedPromptEntry
 }
 
 type queuedPromptEntry struct {
@@ -119,7 +123,9 @@ type Manager struct {
 	mu               sync.RWMutex
 	adapters         map[string]worker.WorkerAdapter
 	slots            map[string]*runtimeSlot
-	dreamNotifier    DreamNotifier
+	embedder          Embedder
+	recallJudgeRunner func(ctx context.Context, prompt string) (string, error)
+	dreamNotifier     DreamNotifier
 	watchdogNotifier WatchdogNotifier
 	todoNotifier     TodoReminderNotifier
 	skillWriter      SkillWriter
@@ -372,6 +378,11 @@ func (m *Manager) isDraining() bool {
 	fn := m.drainCheck
 	m.mu.RUnlock()
 	return fn != nil && fn()
+}
+
+// IsDraining reports whether the daemon is currently draining for a zero-loss upgrade.
+func (m *Manager) IsDraining() bool {
+	return m.isDraining()
 }
 
 // RunningSessionsForWorker counts sessions that currently have an active turn running on workerName.

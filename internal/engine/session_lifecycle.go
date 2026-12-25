@@ -399,8 +399,13 @@ func (m *Manager) SwitchWorker(ctx context.Context, sessionID, targetWorker stri
 	diff, _ := core.CaptureMultiDiffSnapshot(ctx, resolvedMounts)
 	sessForHandoff := sess
 	sessForHandoff.Mounts = resolvedMounts
+	// Evaluate base context (OneMemory catalog / World View) strictly under the TARGET worker's
+	// trust tier so switching from a corp engine to a personal engine never leaks corp titles.
+	sessForHandoff.ActiveWorker = core.WorkerBinding{
+		AdapterName: decision.WorkerName,
+	}
 	handoffMD := core.CompileHandoff(sessForHandoff, events, diff, fromWorker, decision.WorkerName)
-	if baseCtx := m.buildSessionBaseContext(ctx, sess, resolvedMounts); baseCtx != "" {
+	if baseCtx := m.buildSessionBaseContext(ctx, sessForHandoff, resolvedMounts); baseCtx != "" {
 		handoffMD = baseCtx + "\n\n---\n\n" + handoffMD
 	}
 	handoffPath, _ := core.WriteHandoffFile(m.sessionDir(sessionID), handoffMD)

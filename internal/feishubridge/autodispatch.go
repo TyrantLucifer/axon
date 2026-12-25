@@ -194,6 +194,30 @@ func (b *Bridge) handlePolledSignal(ctx context.Context, sig core.Signal, _ bool
 			if chatName == "" {
 				chatName = sig.ChatID
 			}
+			// When routing to SuperBrain (and NOT during an upgrade drain, where alerts must be durably
+			// deferred immediately into SQLite), coalesce bursts over a 25s micro-batch window so the
+			// brain inspects all incoming alerts together and decides what to merge vs split.
+			targetSpec := strings.TrimSpace(adCfg.AutoAlertTarget)
+			if (targetSpec == "" || strings.EqualFold(targetSpec, "super")) && b.alertCoalescer != nil && (b.mgr == nil || !b.mgr.IsDraining()) {
+				b.mu.Lock()
+				if b.alertChatNames == nil {
+					b.alertChatNames = make(map[string]string)
+				}
+				b.alertChatNames[sig.ChatID] = chatName
+				b.mu.Unlock()
+				cItem := CoalescedAlertItem{
+					InboxID:   item.ID,
+					MessageID: msgID,
+					Title:     item.Title,
+					Level:     string(item.Level),
+					CreatedAt: item.CreatedAt,
+					Summary:   item.Summary,
+				}
+				if b.alertCoalescer.Add(sig.ChatID, cItem) {
+					log.Printf("feishu auto-alert buffered for super micro-batch: level=%s chat=%q msg=%s", item.Level, chatName, msgID)
+					return nil
+				}
+			}
 			recentCtx := b.fetchRecentGroupContext(ctx, sig.ChatID, msgID, 3)
 			prompt := buildAutoAlertPrompt(chatName, item, recentCtx)
 			title := fmt.Sprintf("[自动值班·%s] %s", item.Level, trimSnippet(item.Title, 38))
@@ -913,6 +937,58 @@ func (b *Bridge) dispatchToTarget(ctx context.Context, targetSpec, title, prompt
 		return sess.ID, "引擎 · " + sess.ActiveWorker.AdapterName, err
 	}
 	return sess.ID, "引擎 · " + sess.ActiveWorker.AdapterName, nil
+}
+
+func (b *Bridge) deliverCoalescedAlertsToSuper(chatID string, items []CoalescedAlertItem) {
+	if len(items) == 0 || b.mgr == nil {
+		return
+	}
+	b.mu.Lock()
+	chatName := b.alertChatNames[chatID]
+	adCfg := feishuIngestor.NormalizeAutoDispatchConfig(b.cfg.Feishu.UserIngestor.AutoDispatch)
+	surf := b.botSurface
+	b.mu.Unlock()
+	if chatName == "" {
+		chatName = chatID
+	}
+	prompt := FormatCoalescedAlertBatch(chatName, items)
+	if prompt == "" {
+		return
+	}
+	title := fmt.Sprintf("[自动值班·批量%d条] %s", len(items), trimSnippet(items[0].Title, 36))
+	reqID := fmt.Sprintf("ad_batch_%d", time.Now().UnixNano())
+	dispatchCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	alertCtx := core.WithPromptPublicGroup(core.WithPromptRequestID(dispatchCtx, reqID), false)
+	sessID, targetLabel, err := b.dispatchToTarget(alertCtx, "super", title, prompt, "feishu-auto-alert")
+	deferred := errors.Is(err, core.ErrDeferredForUpgrade) && sessID != ""
+	if err != nil && !deferred {
+		log.Printf("warning: feishu coalesced auto-alert dispatch failed (chat=%s count=%d): %v", chatID, len(items), err)
+		return
+	}
+	for _, it := range items {
+		if strings.TrimSpace(it.InboxID) != "" {
+			_ = b.mgr.LinkInboxSession(dispatchCtx, it.InboxID, sessID)
+		}
+	}
+	rec := core.AutoDispatchRecord{
+		ID:        reqID,
+		Kind:      "auto_alert",
+		ChatID:    chatID,
+		ChatName:  chatName,
+		Trigger:   fmt.Sprintf("BATCH(%d)", len(items)),
+		Target:    targetLabel,
+		SessionID: sessID,
+		Snippet:   trimSnippet(fmt.Sprintf("%d 条告警微批收拢：%s", len(items), items[0].Title), 240),
+		CreatedAt: time.Now().UTC(),
+	}
+	if b.autoGuard != nil {
+		b.autoGuard.Record(rec)
+	}
+	log.Printf("feishu coalesced auto-alert dispatched: chat=%q count=%d session=%s", chatName, len(items), sessID)
+	if adCfg.NotifyFeishu && surf != nil {
+		_ = surf.NotifyAutoDispatch(dispatchCtx, rec)
+	}
 }
 
 func buildAutoAlertPrompt(chatName string, item core.InboxItem, recentCtx []string) string {

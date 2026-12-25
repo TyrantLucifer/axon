@@ -2,6 +2,7 @@ package onecontext
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -12,6 +13,8 @@ import (
 	"time"
 	"unicode"
 
+	"gopkg.in/yaml.v3"
+
 	"github.com/TyrantLucifer/axon/internal/store"
 )
 
@@ -21,6 +24,8 @@ const (
 	ScopeCorp    = "corp"
 
 	// Semantic long-term memory kinds (included in JIT index & semantic consolidation).
+	KindConcept    = "concept"
+	KindWorkflow   = "workflow"
 	KindRule       = "rule"
 	KindDecision   = "decision"
 	KindPitfall    = "pitfall"
@@ -44,6 +49,9 @@ const (
 type NoteMeta struct {
 	Scope         string   `json:"scope"`
 	Kind          string   `json:"kind"`
+	Aliases       []string `json:"aliases,omitempty"`
+	Injection     string   `json:"injection,omitempty"`
+	Audience      string   `json:"audience,omitempty"`
 	SourceSession string   `json:"source_session,omitempty"`
 	Pinned        bool     `json:"pinned,omitempty"`
 	ExpiresAt     string   `json:"expires_at,omitempty"`
@@ -121,6 +129,10 @@ func NormalizeScope(scope string) string {
 // NormalizeKind canonicalizes a memory note kind, defaulting to "note".
 func NormalizeKind(kind string) string {
 	switch strings.ToLower(strings.TrimSpace(kind)) {
+	case KindConcept:
+		return KindConcept
+	case KindWorkflow:
+		return KindWorkflow
 	case KindRule:
 		return KindRule
 	case KindDecision:
@@ -205,6 +217,30 @@ func AllowedScopesForZone(zone string) []string {
 	}
 }
 
+func normalizeInjection(value string) string {
+	switch v := strings.ToLower(strings.TrimSpace(value)); v {
+	case "always", "manual":
+		return v
+	default:
+		return "on_match"
+	}
+}
+
+func normalizeAudience(value string) string {
+	if strings.EqualFold(strings.TrimSpace(value), "group") {
+		return "group"
+	}
+	return "private"
+}
+
+func parseAliases(value string) []string {
+	var aliases []string
+	if strings.HasPrefix(value, "[") && yaml.Unmarshal([]byte(value), &aliases) == nil {
+		return dedupeStrings(aliases)
+	}
+	return parseCSVList(value)
+}
+
 // ParseFrontmatter extracts optional YAML frontmatter from a Markdown note and returns (meta, body).
 // Plain Markdown files without frontmatter are 100% supported and default to scope="general", kind="note".
 func ParseFrontmatter(raw string) (NoteMeta, string) {
@@ -215,8 +251,10 @@ func ParseFrontmatter(raw string) (NoteMeta, string) {
 // ParseFrontmatterDetailed also returns the set of frontmatter keys explicitly present in the header.
 func ParseFrontmatterDetailed(raw string) (NoteMeta, string, map[string]bool) {
 	meta := NoteMeta{
-		Scope: ScopeGeneral,
-		Kind:  KindNote,
+		Scope:     ScopeGeneral,
+		Kind:      KindNote,
+		Injection: "on_match",
+		Audience:  "private",
 	}
 	explicit := map[string]bool{}
 	s := strings.TrimPrefix(raw, "\uFEFF")
@@ -255,6 +293,12 @@ func ParseFrontmatterDetailed(raw string) (NoteMeta, string, map[string]bool) {
 			meta.Scope = NormalizeScope(val)
 		case "kind":
 			meta.Kind = NormalizeKind(val)
+		case "aliases":
+			meta.Aliases = parseAliases(val)
+		case "injection":
+			meta.Injection = normalizeInjection(val)
+		case "audience":
+			meta.Audience = normalizeAudience(val)
 		case "source_session":
 			meta.SourceSession = strings.TrimSpace(val)
 		case "pinned":
@@ -288,6 +332,15 @@ func FormatWithFrontmatter(meta NoteMeta, content string) string {
 	if strings.TrimSpace(meta.Kind) != "" {
 		merged.Kind = NormalizeKind(meta.Kind)
 	}
+	if meta.Aliases != nil {
+		merged.Aliases = meta.Aliases
+	}
+	if strings.TrimSpace(meta.Injection) != "" {
+		merged.Injection = meta.Injection
+	}
+	if strings.TrimSpace(meta.Audience) != "" {
+		merged.Audience = meta.Audience
+	}
 	if strings.TrimSpace(meta.SourceSession) != "" {
 		merged.SourceSession = strings.TrimSpace(meta.SourceSession)
 	}
@@ -310,14 +363,26 @@ func FormatWithFrontmatter(meta NoteMeta, content string) string {
 		merged.SupersededBy = strings.TrimSpace(meta.SupersededBy)
 	}
 
-	return renderWithFrontmatterExact(merged, body)
+	return FormatFrontmatter(merged, body)
 }
 
-func renderWithFrontmatterExact(meta NoteMeta, body string) string {
+// FormatFrontmatter writes the exact metadata and a headerless Markdown body.
+func FormatFrontmatter(meta NoteMeta, body string) string {
 	var b strings.Builder
 	b.WriteString("---\n")
 	fmt.Fprintf(&b, "scope: %s\n", NormalizeScope(meta.Scope))
 	fmt.Fprintf(&b, "kind: %s\n", NormalizeKind(meta.Kind))
+	if aliases := dedupeStrings(meta.Aliases); len(aliases) > 0 {
+		// JSON strings are also valid YAML flow scalars, including embedded commas.
+		data, _ := json.Marshal(aliases)
+		fmt.Fprintf(&b, "aliases: %s\n", data)
+	}
+	if meta.Injection != "" {
+		fmt.Fprintf(&b, "injection: %s\n", normalizeInjection(meta.Injection))
+	}
+	if meta.Audience != "" {
+		fmt.Fprintf(&b, "audience: %s\n", normalizeAudience(meta.Audience))
+	}
 	if meta.Pinned {
 		b.WriteString("pinned: true\n")
 	}
@@ -480,7 +545,7 @@ func (v *Vault) AppendNote(ctx context.Context, topic, appendBlock, explicitScop
 		body = block
 	}
 
-	formatted := renderWithFrontmatterExact(meta, body)
+	formatted := FormatFrontmatter(meta, body)
 	return v.upsertLocked(ctx, clean, formatted)
 }
 
@@ -492,7 +557,7 @@ func (v *Vault) UpsertExact(ctx context.Context, topic, body string, meta NoteMe
 	}
 	meta.Scope = NormalizeScope(meta.Scope)
 	meta.Kind = InferEffectiveKind(clean, meta.Kind)
-	formatted := renderWithFrontmatterExact(meta, body)
+	formatted := FormatFrontmatter(meta, body)
 	return v.Upsert(ctx, clean, formatted)
 }
 
@@ -567,7 +632,7 @@ func (v *Vault) SnapshotRevision(_ context.Context, topic, reason string) (strin
 
 	snapTopic := v.uniqueArchiveTopicLocked(clean + "-prev-" + now.Format("20060102-150405"))
 	snapPath := filepath.Join(v.dir, archiveDirName, snapTopic+".md")
-	if err := writeFileAtomic(snapPath, []byte(renderWithFrontmatterExact(meta, body)), 0o600); err != nil {
+	if err := writeFileAtomic(snapPath, []byte(FormatFrontmatter(meta, body)), 0o600); err != nil {
 		return "", fmt.Errorf("write snapshot revision: %w", err)
 	}
 	return snapTopic, nil
@@ -622,7 +687,7 @@ func (v *Vault) Archive(ctx context.Context, topic, reason, supersededBy string)
 	if strings.TrimSpace(supersededBy) != "" {
 		meta.SupersededBy = sanitizeTopic(supersededBy)
 	}
-	archivedContent := renderWithFrontmatterExact(meta, body)
+	archivedContent := FormatFrontmatter(meta, body)
 
 	archivePath := filepath.Join(v.dir, archiveDirName, clean+".md")
 	// Preserve any pre-existing archive under a timestamped backup name rather than overwriting it.
@@ -676,7 +741,7 @@ func (v *Vault) Restore(ctx context.Context, topic string) error {
 	if meta.IsExpired(time.Now().UTC()) {
 		meta.ExpiresAt = ""
 	}
-	restoredContent := renderWithFrontmatterExact(meta, body)
+	restoredContent := FormatFrontmatter(meta, body)
 
 	if _, err := v.upsertLocked(ctx, clean, restoredContent); err != nil {
 		return err
@@ -1120,7 +1185,7 @@ func kindPriority(kind string) int {
 		return 2
 	case KindDecision:
 		return 3
-	case KindNote:
+	case KindNote, KindConcept, KindWorkflow:
 		return 4
 	default:
 		return 5

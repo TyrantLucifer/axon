@@ -102,7 +102,12 @@ func normalizeProjectWorkspace(proj *core.Project) {
 }
 
 func (m *Manager) DeleteProject(ctx context.Context, projectID string) error {
-	return m.store.DeleteProject(ctx, strings.TrimSpace(projectID))
+	pid := strings.TrimSpace(projectID)
+	err := m.store.DeleteProject(ctx, pid)
+	if err == nil && pid != "" {
+		_ = m.store.ReplaceKnowledgeChunks(ctx, "project", pid, nil)
+	}
+	return err
 }
 
 // ImportProjectContext scans AGENTS.md / CLAUDE.md / README.md across all mounted project directories

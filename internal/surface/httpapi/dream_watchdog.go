@@ -15,6 +15,9 @@ type dreamWatchdogController interface {
 	RunDream(ctx context.Context, trigger string, lookbackHrs int) (core.DreamRun, error)
 	AcceptSkillProposal(ctx context.Context, proposalID, overrideContent string) (core.SkillProposal, error)
 	DismissSkillProposal(ctx context.Context, proposalID string) (core.SkillProposal, error)
+	ListMemoryProposals(ctx context.Context, status string, limit int) ([]core.MemoryProposal, error)
+	AcceptMemoryProposal(ctx context.Context, proposalID, overrideBody string) (core.MemoryProposal, error)
+	DismissMemoryProposal(ctx context.Context, proposalID string) (core.MemoryProposal, error)
 	GetWatchdogConfig() core.WatchdogConfig
 	UpdateWatchdogConfig(next core.WatchdogConfig) (core.WatchdogConfig, error)
 	RetryStalledSession(ctx context.Context, sessionID, surfaceName string) error
@@ -108,6 +111,45 @@ func (s *Server) handleDreamSubroutes(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusOK, updated)
 		default:
 			writeErr(w, http.StatusNotFound, "unknown proposal action")
+		}
+
+	case "memory-proposals":
+		if len(parts) == 1 && r.Method == http.MethodGet {
+			status := strings.TrimSpace(r.URL.Query().Get("status"))
+			items, err := dc.ListMemoryProposals(r.Context(), status, 50)
+			if err != nil {
+				writeErr(w, http.StatusInternalServerError, err.Error())
+				return
+			}
+			writeJSON(w, http.StatusOK, map[string]any{"items": items})
+			return
+		}
+		if len(parts) != 3 || r.Method != http.MethodPost {
+			writeErr(w, http.StatusNotFound, "unknown memory proposal endpoint")
+			return
+		}
+		propID := parts[1]
+		switch parts[2] {
+		case "accept":
+			var req struct {
+				Body string `json:"body,omitempty"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			updated, err := dc.AcceptMemoryProposal(r.Context(), propID, req.Body)
+			if err != nil {
+				writeErr(w, http.StatusBadRequest, err.Error())
+				return
+			}
+			writeJSON(w, http.StatusOK, updated)
+		case "dismiss":
+			updated, err := dc.DismissMemoryProposal(r.Context(), propID)
+			if err != nil {
+				writeErr(w, http.StatusBadRequest, err.Error())
+				return
+			}
+			writeJSON(w, http.StatusOK, updated)
+		default:
+			writeErr(w, http.StatusNotFound, "unknown memory proposal action")
 		}
 
 	default:

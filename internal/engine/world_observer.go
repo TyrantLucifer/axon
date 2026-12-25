@@ -65,6 +65,11 @@ func (m *Manager) StartWorldModel(ctx context.Context) {
 	m.worldObsMu.Unlock()
 
 	go m.worldObserverLoop(obsCtx)
+	go func() {
+		syncCtx, cancel := context.WithTimeout(obsCtx, 30*time.Second)
+		defer cancel()
+		_, _, _ = m.SyncKnowledgeIndex(syncCtx)
+	}()
 }
 
 func (m *Manager) stopWorldObserver() {
@@ -447,6 +452,39 @@ func (m *Manager) observeSession(ctx context.Context, sessionID string) error {
 	}
 
 	conclusion := extractFinalAssistantConclusion(newEvents, 800)
+	// Prefer the deterministic sealed TurnOutcome when available so DecisionCard summaries,
+	// delegation conclusions, and stripped intents flow directly into World Model without noise.
+	if m.store != nil {
+		if outs, oErr := m.store.ListTurnOutcomesForSession(ctx, sessionID, 1); oErr == nil && len(outs) > 0 {
+			latestOut := outs[0]
+			if latestOut.TerminalSeq > cursor.LastEventSeq {
+				if latestOut.Empty {
+					// Low-signal chitchat with no entities/deliverables: advance cursor without creating a zombie Case.
+					if cursor.CaseID != "" {
+						_ = m.store.UpsertObserverCursor(ctx, core.ObserverCursor{
+							SessionID:    sessionID,
+							LastEventSeq: maxSeq,
+							CaseID:       cursor.CaseID,
+							UpdatedAt:    time.Now().UTC(),
+						})
+					} else {
+						_ = m.store.UpsertObserverCursor(ctx, core.ObserverCursor{
+							SessionID:    sessionID,
+							LastEventSeq: maxSeq,
+							UpdatedAt:    time.Now().UTC(),
+						})
+					}
+					return nil
+				}
+				if strings.TrimSpace(latestOut.Deliverable) != "" {
+					conclusion = truncateRunes(latestOut.Deliverable, 800)
+				}
+				if strings.TrimSpace(latestOut.UserIntent) != "" {
+					lastUserText = latestOut.UserIntent
+				}
+			}
+		}
+	}
 	if conclusion == "" && lastUserText == "" && lastOutcome == TurnOutcomeNone {
 		return nil
 	}
@@ -613,6 +651,8 @@ func (m *Manager) observeSession(ctx context.Context, sessionID string) error {
 		}
 
 		// Apply validated LLM refinements when available.
+		// Never allow LLM to directly mint or lock waiting_user — waiting_user is derived strictly
+		// from real pending DecisionCards so cases never become stuck in an absorbing state.
 		if usedLLM {
 			if llmOut.Kind != "" {
 				target.Kind = core.NormalizeCaseKind(llmOut.Kind)
@@ -620,8 +660,21 @@ func (m *Manager) observeSession(ctx context.Context, sessionID string) error {
 			if llmOut.Priority != "" {
 				target.Priority = core.NormalizePriority(llmOut.Priority)
 			}
-			if llmOut.Status != "" && target.Status != core.CaseStatusWaitingUser {
-				target.Status = core.NormalizeCaseStatus(llmOut.Status)
+			if llmOut.Status != "" {
+				proposed := core.NormalizeCaseStatus(llmOut.Status)
+				if proposed == core.CaseStatusWaitingUser {
+					proposed = core.CaseStatusOpen
+				}
+				// Preserve waiting_user ONLY if the case actually has pending decision cards right now.
+				hasPending := false
+				if target.ID != "" {
+					if cnt, cErr := m.store.CountPendingDecisionsForCase(ctx, target.ID); cErr == nil && cnt > 0 {
+						hasPending = true
+					}
+				}
+				if !hasPending {
+					target.Status = proposed
+				}
 			}
 			if llmOut.Title != "" {
 				target.Title = truncateRunes(llmOut.Title, 90)
@@ -638,6 +691,16 @@ func (m *Manager) observeSession(ctx context.Context, sessionID string) error {
 		}
 		if target.Title == "" {
 			target.Title = cleanSessionCaseTitle(sess, lastUserText)
+		}
+		// Authoritatively derive waiting_user strictly from real pending DecisionCards regardless of
+		// whether LLM refinement ran, so active pending cards never lose waiting_user and zero-card
+		// cases never get stuck in waiting_user.
+		if target.ID != "" {
+			if cnt, cErr := m.store.CountPendingDecisionsForCase(ctx, target.ID); cErr == nil && cnt > 0 {
+				target.Status = core.CaseStatusWaitingUser
+			} else if target.Status == core.CaseStatusWaitingUser {
+				target.Status = core.CaseStatusOpen
+			}
 		}
 
 		caseEv := core.CaseEvent{
@@ -745,6 +808,9 @@ type worldSignalPayload struct {
 	Status        string   `json:"status"`
 	Entities      []string `json:"entities"`
 	SourceSurface string   `json:"source_surface"`
+	PickedOption  string   `json:"picked_option"`
+	PickedNote    string   `json:"picked_note"`
+	Effect        string   `json:"effect"`
 }
 
 func (m *Manager) processWorldPendingEvent(ctx context.Context, ev core.WorldPendingEvent) error {
@@ -792,6 +858,11 @@ func (m *Manager) processWorldPendingEvent(ctx context.Context, ev core.WorldPen
 		now = time.Now().UTC()
 	}
 	fact := truncateRunes(compactSpaces(firstNonEmptyObserver(p.Fact, p.Summary, p.Title, ev.Kind)), 400)
+	if ev.Kind == "decision_resolved" && (strings.TrimSpace(p.PickedOption) != "" || strings.TrimSpace(p.PickedNote) != "") {
+		choice := strings.TrimSpace(p.PickedOption)
+		note := strings.TrimSpace(p.PickedNote)
+		fact = truncateRunes(compactSpaces(fmt.Sprintf("决策「%s」已选择：%s %s", strings.TrimSpace(p.Title), choice, note)), 400)
+	}
 	if fact == "" {
 		fact = "收到世界模型事件"
 	}
@@ -869,6 +940,15 @@ func (m *Manager) processWorldPendingEvent(ctx context.Context, ev core.WorldPen
 				// decision_created from overwriting an already-acked/resolved Case).
 				if pendingCnt, cErr := m.store.CountPendingDecisionsForCase(ctx, target.ID); cErr == nil && pendingCnt > 0 {
 					target.Status = core.CaseStatusWaitingUser
+				}
+			} else if evKind == "decision_resolved" {
+				// Exit waiting_user deterministically once no pending decision cards remain on this Case.
+				if pendingCnt, cErr := m.store.CountPendingDecisionsForCase(ctx, target.ID); cErr == nil && pendingCnt == 0 {
+					if strings.EqualFold(strings.TrimSpace(p.Effect), core.DecisionEffectExecute) {
+						target.Status = core.CaseStatusInvestigating
+					} else if target.Status == core.CaseStatusWaitingUser {
+						target.Status = core.CaseStatusOpen
+					}
 				}
 			}
 		}
@@ -1275,9 +1355,6 @@ func inferSessionPriority(sess core.Session) string {
 }
 
 func inferSessionCaseStatus(sess core.Session, outcome TurnOutcome, current core.CaseStatus) core.CaseStatus {
-	if current == core.CaseStatusWaitingUser {
-		return current
-	}
 	if sess.Status == core.SessionArchived {
 		return core.CaseStatusArchived
 	}
@@ -1287,7 +1364,7 @@ func inferSessionCaseStatus(sess core.Session, outcome TurnOutcome, current core
 	if outcome == TurnOutcomeFailed {
 		return core.CaseStatusInvestigating
 	}
-	if current == "" {
+	if current == "" || current == core.CaseStatusWaitingUser {
 		return core.CaseStatusOpen
 	}
 	return current

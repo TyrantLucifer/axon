@@ -484,8 +484,9 @@ func (s *Store) ListCases(ctx context.Context, filter core.CaseFilter) ([]core.C
 
 	query := `SELECT ` + caseSelectCols + ` FROM cases WHERE ` + strings.Join(clauses, " AND ") + `
 ORDER BY
-	CASE status WHEN 'waiting_user' THEN 0 WHEN 'investigating' THEN 1 WHEN 'open' THEN 2 ELSE 3 END ASC,
+	CASE WHEN status IN ('waiting_user','investigating','open') THEN 0 ELSE 1 END ASC,
 	CASE priority WHEN 'P0' THEN 0 WHEN 'P1' THEN 1 WHEN 'P2' THEN 2 ELSE 3 END ASC,
+	CASE status WHEN 'waiting_user' THEN 0 WHEN 'investigating' THEN 1 WHEN 'open' THEN 2 ELSE 3 END ASC,
 	last_event_at DESC
 LIMIT ?`
 	args = append(args, limit)
@@ -539,6 +540,10 @@ func (s *Store) SearchCasesFTS(ctx context.Context, filter core.CaseFilter) ([]c
 	}
 	if !filter.IncludeClosed {
 		clauses = append(clauses, "c.status IN ('open','investigating','waiting_user')")
+	} else if filter.ClosedSinceHrs > 0 {
+		cutoff := time.Now().UTC().Add(-time.Duration(filter.ClosedSinceHrs) * time.Hour).Format(time.RFC3339Nano)
+		clauses = append(clauses, "(c.status IN ('open','investigating','waiting_user') OR c.last_event_at >= ?)")
+		args = append(args, cutoff)
 	}
 	args = append(args, limit)
 
