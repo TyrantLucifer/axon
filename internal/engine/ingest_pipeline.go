@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/TyrantLucifer/axon/internal/core"
+	"github.com/TyrantLucifer/axon/internal/worker/importer"
 )
 
 type cloudFileSig struct {
@@ -518,8 +519,25 @@ func (m *Manager) SyncCloudExternalSessions(ctx context.Context, force bool) (co
 	}
 	res.Scanned = len(metas)
 
-	adoptedExtKeys, adoptedNative, _ := m.store.ListAdoptedExternalKeys(ctx)
-	dismissedKeys, _ := m.store.ListDismissedExternalKeys(ctx)
+	adoptedExtKeys, adoptedNative, err := m.store.ListAdoptedExternalKeys(ctx)
+	if err != nil {
+		return res, err
+	}
+	if adoptedExtKeys == nil {
+		adoptedExtKeys = make(map[string]bool)
+	}
+	if adoptedNative == nil {
+		adoptedNative = make(map[string]bool)
+	}
+	// Also protect live in-memory worker handles whose NativeSessionID has not yet been
+	// persisted to SQLite (eliminates startup-window race during active session turns).
+	for _, nid := range m.liveWorkerNativeSessionIDs() {
+		adoptedNative[nid] = true
+	}
+	dismissedKeys, err := m.store.ListDismissedExternalKeys(ctx)
+	if err != nil {
+		return res, err
+	}
 	byAdapter := make(map[string]int)
 
 	if force {
@@ -541,6 +559,12 @@ func (m *Manager) SyncCloudExternalSessions(ctx context.Context, force bool) (co
 		// - Force scans also sweep unadopted uploaded files unless upload auto-adopt is explicitly disabled.
 		isCloudLocal := strings.EqualFold(strings.TrimSpace(meta.SourceHost), "cloud") || strings.TrimSpace(meta.SourceHost) == ""
 		if !isCloudLocal && (!force || !cfg.EffectiveAutoAdoptUploads()) {
+			res.Skipped++
+			continue
+		}
+
+		// Never auto-adopt Axon-originated, internal subagent, or one-shot `codex exec` rollouts.
+		if strings.EqualFold(meta.AdapterName, "codex") && importer.IsNonExternalCodexSession(meta.SourcePath) {
 			res.Skipped++
 			continue
 		}
@@ -589,6 +613,10 @@ func (m *Manager) SyncCloudExternalSessions(ctx context.Context, force bool) (co
 		m.ingestMu.Lock()
 		m.cloudSeenFiles[meta.SourcePath] = sig
 		m.ingestMu.Unlock()
+		if sess.ID == "" {
+			res.Skipped++
+			continue
+		}
 		if isNew {
 			res.Adopted++
 			m.ingestMu.Lock()
@@ -597,9 +625,7 @@ func (m *Manager) SyncCloudExternalSessions(ctx context.Context, force bool) (co
 		} else {
 			res.Updated++
 		}
-		if sess.ID != "" {
-			res.EnqueuedAI++
-		}
+		res.EnqueuedAI++
 	}
 
 	// Also sweep any existing unlocked sessions without a category (e.g., adopted before auto-tagging existed)
@@ -630,6 +656,77 @@ func (m *Manager) SyncCloudExternalSessions(ctx context.Context, force bool) (co
 		Message:    msg,
 	})
 	return res, nil
+}
+
+// liveWorkerNativeSessionIDs returns native session IDs currently held by in-memory worker
+// handles (lock-free of nested locks) so background external scans never race with an active
+// session turn before SQLite persistence completes.
+func (m *Manager) liveWorkerNativeSessionIDs() []string {
+	m.mu.RLock()
+	slots := make([]*runtimeSlot, 0, len(m.slots))
+	for _, slot := range m.slots {
+		if slot != nil {
+			slots = append(slots, slot)
+		}
+	}
+	m.mu.RUnlock()
+
+	var ids []string
+	for _, slot := range slots {
+		slot.mu.Lock()
+		h := slot.handle
+		slot.mu.Unlock()
+		if h == nil {
+			continue
+		}
+		if nid := strings.TrimSpace(h.NativeSessionID()); nid != "" {
+			ids = append(ids, nid)
+		}
+	}
+	return ids
+}
+
+// isAxonManagedWorkdir reports whether workdir lies inside Axon's internal managed
+// `<dataDir>/worktrees` or `<dataDir>/router` directories (resolving symlinks such as
+// `/home/...` -> `/data00/home/...`).
+func (m *Manager) isAxonManagedWorkdir(workdir string) bool {
+	w := strings.TrimSpace(workdir)
+	dataDir := strings.TrimSpace(m.dataDir)
+	if w == "" || dataDir == "" {
+		return false
+	}
+	cleanW := filepath.Clean(w)
+	resolvedW := cleanW
+	if r, err := filepath.EvalSymlinks(cleanW); err == nil && r != "" {
+		resolvedW = filepath.Clean(r)
+	}
+	candidates := []string{
+		filepath.Join(dataDir, "worktrees"),
+		filepath.Join(dataDir, "router"),
+	}
+	for _, base := range candidates {
+		cleanBase := filepath.Clean(base)
+		if isSubpathOrEqual(cleanW, cleanBase) || isSubpathOrEqual(resolvedW, cleanBase) {
+			return true
+		}
+		if r, err := filepath.EvalSymlinks(cleanBase); err == nil && r != "" {
+			resolvedBase := filepath.Clean(r)
+			if isSubpathOrEqual(cleanW, resolvedBase) || isSubpathOrEqual(resolvedW, resolvedBase) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func isSubpathOrEqual(target, base string) bool {
+	if target == "" || base == "" {
+		return false
+	}
+	if target == base {
+		return true
+	}
+	return strings.HasPrefix(target, base+string(filepath.Separator))
 }
 
 func (m *Manager) runIngestEnrichLoop(ctx context.Context) {

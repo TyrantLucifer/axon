@@ -374,10 +374,13 @@ func (m *Manager) SwitchWorker(ctx context.Context, sessionID, targetWorker stri
 		return err
 	}
 
-	fromWorker := sess.ActiveWorker.AdapterName
+	fromWorker := strings.TrimSpace(sess.ActiveWorker.AdapterName)
+	prevStoredNativeID := strings.TrimSpace(sess.ActiveWorker.NativeSessionID)
+	prevHandleNativeID := ""
 
 	slot.mu.Lock()
 	if slot.handle != nil {
+		prevHandleNativeID = strings.TrimSpace(slot.handle.NativeSessionID())
 		_ = slot.handle.Close()
 		slot.handle = nil
 		slot.adapter = ""
@@ -413,6 +416,23 @@ func (m *Manager) SwitchWorker(ctx context.Context, sessionID, targetWorker stri
 	sess.Status = core.SessionIdle
 	if err := m.store.UpdateSession(ctx, sess); err != nil {
 		return err
+	}
+	// Tombstone the previous engine's native_session_id so background external session scans
+	// never re-import the pre-switch portion of this Axon session as an incomplete duplicate.
+	// Skip when the key equals sess.ExternalKey so already-adopted external sessions continue
+	// receiving in-place incremental refreshes cleanly.
+	if fromWorker != "" {
+		ownExtKey := strings.TrimSpace(sess.ExternalKey)
+		if prevStoredNativeID != "" {
+			if key := fromWorker + ":" + prevStoredNativeID; key != ownExtKey {
+				_ = m.store.DismissExternalKey(ctx, key)
+			}
+		}
+		if prevHandleNativeID != "" && prevHandleNativeID != prevStoredNativeID {
+			if key := fromWorker + ":" + prevHandleNativeID; key != ownExtKey {
+				_ = m.store.DismissExternalKey(ctx, key)
+			}
+		}
 	}
 
 	payload, _ := json.Marshal(map[string]string{

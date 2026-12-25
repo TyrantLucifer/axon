@@ -511,6 +511,13 @@ func (m *Manager) adoptExternalSessionInternal(ctx context.Context, adapterName,
 		}
 	}
 
+	// Never auto-adopt a brand-new cloud-local CLI log spawned inside Axon's own managed
+	// worktree or router directories (e.g. an Axon session shelling out to another CLI).
+	// Explicit manual user adoption (clearDismissal=true) remains allowed.
+	if !clearDismissal && !isLocalMigrated && m.isAxonManagedWorkdir(workdir) {
+		return core.Session{}, false, nil
+	}
+
 	// Precision-only matching: attach to an existing Project only if workdir matches its repo_path;
 	// otherwise place cleanly into temporary/scratch sessions (never auto-creating noisy projects).
 	// Inherit the matched project's compliance zone (e.g. corp) so internal sessions never leak.
@@ -677,13 +684,20 @@ func (m *Manager) UploadExternalSessions(ctx context.Context, sourceHost, adapte
 					res.Adopted = append(res.Adopted, updated)
 				}
 			} else if autoAdopt {
-				// Respect user-deleted tombstone so routine background sync never resurrects deleted sessions.
+				// Respect user-deleted tombstone and skip non-external Codex rollouts
+				// (originator=axon, codex_exec, or internal subagent threads).
 				if m.store.IsExternalKeyDismissed(ctx, externalKey) {
+					continue
+				}
+				if strings.EqualFold(adapter, "codex") && importer.IsNonExternalCodexSession(destPath) {
 					continue
 				}
 				sess, isNew, aErr := m.adoptExternalSessionInternal(ctx, adapter, extID, destPath, sourceHost, false)
 				if aErr != nil {
 					res.Failed = append(res.Failed, fmt.Sprintf("%s adopt: %v", base, aErr))
+					continue
+				}
+				if sess.ID == "" {
 					continue
 				}
 				if isNew {

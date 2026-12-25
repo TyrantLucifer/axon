@@ -2,6 +2,10 @@
 
 All notable changes to **Axon** are documented in this file.
 
+## [v0.1.5] - 2026-12-25
+
+- Prevent duplicate/incomplete external session imports when Axon sessions spawn Codex or switch engines: skip Axon-originated (`originator="axon"`), one-shot `codex exec` (`originator="codex_exec"` / `source="exec"`), and internal Codex subagent (`source.subagent`) rollouts during discovery/auto-adopt; tombstone prior engine `NativeSessionID` on `/switch` (preserving adopted external session incremental refreshes); include rolled-over Super `prev_native_session_id` and live in-memory worker handles in dedup; and skip auto-adopting CLI logs spawned inside Axon-managed `worktrees/` or `router/` directories.
+
 ## [v0.1.4] - 2026-12-25
 
 - Restore Axon design system styles in Settings -> Extensions -> Commands Center (`CommandsPanel`), replacing undefined CSS classes with `ax-*`/`cmd-*` design tokens, adding responsive cheat-sheet and quick-template card styles, and adding a CSS class regression test.

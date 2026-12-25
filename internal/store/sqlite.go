@@ -1049,6 +1049,18 @@ func (s *Store) ListAdoptedExternalKeys(ctx context.Context) (extKeys map[string
 	if err := rows.Err(); err != nil {
 		return nil, nil, err
 	}
+	// Also treat historical rolled-over Super native sessions as already owned by Axon
+	// so cloud external session scans never re-import a previous generation as a duplicate.
+	rollRows, rErr := s.rdb().QueryContext(ctx, `SELECT prev_native_session_id FROM super_rollovers WHERE prev_native_session_id != ''`)
+	if rErr == nil {
+		defer rollRows.Close()
+		for rollRows.Next() {
+			var prevNativeID string
+			if err := rollRows.Scan(&prevNativeID); err == nil && prevNativeID != "" {
+				nativeIDs[prevNativeID] = true
+			}
+		}
+	}
 	return extKeys, nativeIDs, nil
 }
 

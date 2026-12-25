@@ -212,3 +212,64 @@ func TestParseFileWithTimesFallbackAndTailScan(t *testing.T) {
 		t.Fatalf("expected truncated events=2 with full range [%v, %v], got events=%d [%v, %v]", bigStart, bigEnd, len(events), firstTS, lastTS)
 	}
 }
+
+func TestDiscoverSkipsAxonOwnedExecAndSubagentCodexRollouts(t *testing.T) {
+	tmp := t.TempDir()
+	codexDir := filepath.Join(tmp, "codex", "2026", "12", "25")
+	importedCodexDir := filepath.Join(tmp, "imported", "mac", "codex")
+	_ = os.MkdirAll(codexDir, 0o755)
+	_ = os.MkdirAll(importedCodexDir, 0o755)
+
+	writeFile := func(dir, name, content string) {
+		t.Helper()
+		p := filepath.Join(dir, name)
+		if strings.HasSuffix(name, ".zst") {
+			writeZst(t, p, content)
+			return
+		}
+		if err := os.WriteFile(p, []byte(content), 0o644); err != nil {
+			t.Fatalf("write %s: %v", p, err)
+		}
+	}
+
+	writeFile(codexDir, "rollout-2026-12-25T10-00-00-axon-001.jsonl",
+		`{"type":"session_meta","payload":{"id":"axon-001","originator":"axon","source":"vscode","cwd":"/repo"}}`+"\n")
+	writeFile(codexDir, "rollout-2026-12-25T10-01-00-axon-002.jsonl.zst",
+		`{"type":"session_meta","payload":{"id":"axon-002","originator":"axon","source":"vscode","cwd":"/repo"}}`+"\n")
+	writeFile(codexDir, "rollout-2026-12-25T10-02-00-exec-001.jsonl",
+		`{"type":"session_meta","payload":{"id":"exec-001","originator":"codex_exec","source":"exec","cwd":"/repo"}}`+"\n")
+	writeFile(importedCodexDir, "rollout-2026-12-25T10-03-00-exec-mac.jsonl",
+		`{"type":"session_meta","payload":{"id":"exec-mac","originator":"codex_exec","source":"exec","cwd":"/repo"}}`+"\n")
+	writeFile(codexDir, "rollout-2026-12-25T10-04-00-sub-001.jsonl",
+		`{"type":"session_meta","payload":{"id":"sub-001","originator":"Codex Desktop","source":{"subagent":{"thread_spawn":{"parent_thread_id":"p1"}}},"cwd":"/repo"}}`+"\n")
+
+	writeFile(codexDir, "rollout-2026-12-25T10-05-00-desktop-001.jsonl",
+		`{"type":"session_meta","payload":{"id":"desktop-001","originator":"Codex Desktop","source":"vscode","cwd":"/repo"}}`+"\n")
+	writeFile(codexDir, "rollout-2026-12-25T10-06-00-cli-001.jsonl",
+		`{"type":"session_meta","payload":{"id":"cli-001","originator":"codex_cli_rs","source":"cli","cwd":"/repo"}}`+"\n")
+	writeFile(codexDir, "rollout-2026-12-25T10-07-00-legacy-001.jsonl",
+		`{"type":"session_meta","payload":{"cwd":"/repo"}}`+"\n")
+
+	reg := NewRegistry(SourceRoots{
+		CodexDir:    filepath.Join(tmp, "codex"),
+		ImportedDir: filepath.Join(tmp, "imported"),
+	})
+	metas, err := reg.DiscoverAll(context.Background(), 20)
+	if err != nil {
+		t.Fatalf("DiscoverAll: %v", err)
+	}
+	got := map[string]bool{}
+	for _, m := range metas {
+		got[m.ExternalID] = true
+	}
+	for _, want := range []string{"desktop-001", "cli-001", "legacy-001"} {
+		if !got[want] {
+			t.Fatalf("expected interactive codex session %q to be discovered, got %+v", want, got)
+		}
+	}
+	for _, skip := range []string{"axon-001", "axon-002", "exec-001", "exec-mac", "sub-001"} {
+		if got[skip] {
+			t.Fatalf("expected non-external codex session %q to be skipped, got %+v", skip, got)
+		}
+	}
+}

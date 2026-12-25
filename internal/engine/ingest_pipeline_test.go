@@ -14,7 +14,9 @@ import (
 	"github.com/TyrantLucifer/axon/internal/routing"
 	"github.com/TyrantLucifer/axon/internal/store"
 	"github.com/TyrantLucifer/axon/internal/surface"
+	"github.com/TyrantLucifer/axon/internal/worker"
 	"github.com/TyrantLucifer/axon/internal/worker/importer"
+	"github.com/TyrantLucifer/axon/internal/worker/mock"
 )
 
 func boolPtrTest(v bool) *bool { return &v }
@@ -602,3 +604,168 @@ func TestNoiseSessionRecoversWhenNewTurnsArrive(t *testing.T) {
 		t.Fatalf("grown session should be unarchived back to idle, got %q", s2.Status)
 	}
 }
+
+func TestSwitchWorkerAndManagedWorkdirPreventDuplicateExternalImports(t *testing.T) {
+	ctx := context.Background()
+	tmp := t.TempDir()
+	st, err := store.Open(filepath.Join(tmp, "axon.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	codexDir := filepath.Join(tmp, "cloud_codex")
+	piDir := filepath.Join(tmp, "cloud_pi")
+	_ = os.MkdirAll(codexDir, 0o755)
+	_ = os.MkdirAll(piDir, 0o755)
+
+	// 1. Pre-switch Codex rollout file (without originator header to specifically verify /switch tombstoning).
+	switchCodexPath := filepath.Join(codexDir, "rollout-2026-12-25T10-00-00-codex-pre-switch.jsonl")
+	_ = os.WriteFile(switchCodexPath, []byte(strings.Join([]string{
+		`{"type":"session_meta","timestamp":"2026-12-25T10:00:00Z","payload":{"cwd":"/workspace/app"}}`,
+		`{"type":"response_item","timestamp":"2026-12-25T10:00:01Z","payload":{"role":"user","content":[{"type":"input_text","text":"先用 codex 分析一下架构"}]}}`,
+		`{"type":"response_item","timestamp":"2026-12-25T10:00:02Z","payload":{"role":"assistant","content":[{"type":"output_text","text":"分析完成"}]}}`,
+	}, "\n")+"\n"), 0o644)
+
+	// 2. Non-interactive `codex exec` rollout spawned by Gemini in an arbitrary project dir.
+	codexExecPath := filepath.Join(codexDir, "rollout-2026-12-25T10-05-00-codex-exec-sub.jsonl")
+	_ = os.WriteFile(codexExecPath, []byte(strings.Join([]string{
+		`{"type":"session_meta","timestamp":"2026-12-25T10:05:00Z","payload":{"id":"codex-exec-sub","originator":"codex_exec","source":"exec","cwd":"/workspace/other"}}`,
+		`{"type":"response_item","timestamp":"2026-12-25T10:05:01Z","payload":{"role":"user","content":[{"type":"input_text","text":"请做只读代码评审"}]}}`,
+		`{"type":"response_item","timestamp":"2026-12-25T10:05:02Z","payload":{"role":"assistant","content":[{"type":"output_text","text":"LGTM"}]}}`,
+	}, "\n")+"\n"), 0o644)
+
+	// 3. Another CLI (`pi`) shelled out inside an Axon-managed worktree dir.
+	managedWorktree := filepath.Join(tmp, "worktrees", "sess_20261225_abc")
+	_ = os.MkdirAll(managedWorktree, 0o755)
+	piManagedPath := filepath.Join(piDir, "2026-12-25T10-10-00-000Z_pi-in-worktree.jsonl")
+	_ = os.WriteFile(piManagedPath, []byte(strings.Join([]string{
+		`{"type":"session","timestamp":"2026-12-25T10:10:00Z","cwd":"`+managedWorktree+`"}`,
+		`{"type":"message","timestamp":"2026-12-25T10:10:01Z","message":{"role":"user","content":"子任务审查"}}`,
+		`{"type":"message","timestamp":"2026-12-25T10:10:02Z","message":{"role":"assistant","content":"完成"}}`,
+	}, "\n")+"\n"), 0o644)
+
+	// 4. Live in-memory worker handle whose NativeSessionID is not yet saved to SQLite.
+	piLivePath := filepath.Join(piDir, "2026-12-25T10-12-00-000Z_live-unflushed-1.jsonl")
+	_ = os.WriteFile(piLivePath, []byte(strings.Join([]string{
+		`{"type":"session","timestamp":"2026-12-25T10:12:00Z","cwd":"/workspace/app"}`,
+		`{"type":"message","timestamp":"2026-12-25T10:12:01Z","message":{"role":"user","content":"正在运行中的原生对话"}}`,
+	}, "\n")+"\n"), 0o644)
+
+	now := time.Now().UTC()
+	sessSwitch := core.Session{
+		ID: "sess_switch_src", Title: "切换引擎测试", Status: core.SessionIdle, Zone: "default",
+		ActiveWorker: core.WorkerBinding{AdapterName: "codex", NativeSessionID: "codex-pre-switch"},
+		CreatedAt:    now, UpdatedAt: now,
+	}
+	_ = st.CreateSession(ctx, sessSwitch)
+
+	sessLive := core.Session{
+		ID: "sess_live_unflushed", Title: "进行中会话", Status: core.SessionRunning, Zone: "default",
+		ActiveWorker: core.WorkerBinding{AdapterName: "pi", NativeSessionID: ""},
+		CreatedAt:    now, UpdatedAt: now,
+	}
+	_ = st.CreateSession(ctx, sessLive)
+
+	mgr := NewManager(Options{
+		DataDir:     tmp,
+		DefaultZone: "default",
+		Utility:     core.UtilityConfig{Engine: "pi", AutoClassifyAdopted: boolPtrTest(false)},
+		Store:       st,
+		Bus:         core.NewEventBus(),
+		Router:      core.NewRouter("pi", "pi"),
+		Importers: importer.NewRegistry(importer.SourceRoots{
+			CodexDir:    codexDir,
+			PiDir:       piDir,
+			ImportedDir: filepath.Join(tmp, "imported"),
+		}),
+	})
+	mgr.RegisterWorker(&namedMock{Adapter: mock.New(), name: "codex"})
+	mgr.RegisterWorker(&namedMock{Adapter: mock.New(), name: "pi"})
+	defer mgr.Close()
+
+	// Attach an in-memory worker handle returning NativeSessionID() == "live-unflushed-1" (not persisted to DB yet).
+	liveSlot, _ := mgr.getOrCreateSlot(sessLive.ID)
+	liveSlot.mu.Lock()
+	liveSlot.handle = &staticNativeMockHandle{nativeID: "live-unflushed-1", ch: make(chan core.CanonicalEvent)}
+	liveSlot.mu.Unlock()
+
+	// Switch sess_switch_src from codex -> pi; this must tombstone codex:codex-pre-switch.
+	if err := mgr.SwitchWorker(ctx, sessSwitch.ID, "pi"); err != nil {
+		t.Fatalf("SwitchWorker: %v", err)
+	}
+
+	res, err := mgr.SyncCloudExternalSessions(ctx, true)
+	if err != nil {
+		t.Fatalf("SyncCloudExternalSessions: %v", err)
+	}
+	if res.Adopted != 0 {
+		t.Fatalf("expected 0 duplicate external sessions adopted, got %+v", res)
+	}
+	allSessions, _ := st.ListSessions(ctx, 0)
+	if len(allSessions) != 2 {
+		t.Fatalf("expected only the 2 original Axon sessions, got %d: %+v", len(allSessions), allSessions)
+	}
+
+	// Explicit manual AdoptExternalSession on the worktree file still works when user requests it.
+	if _, err := mgr.AdoptExternalSession(ctx, "pi", "pi-in-worktree", piManagedPath); err != nil {
+		t.Fatalf("manual AdoptExternalSession should still succeed: %v", err)
+	}
+
+	// Regression (P0): cancelled context during scan with live handles must return error cleanly, never panic.
+	cancelCtx, cancel := context.WithCancel(ctx)
+	cancel()
+	if _, err := mgr.SyncCloudExternalSessions(cancelCtx, true); err == nil {
+		t.Fatalf("expected error on cancelled context in SyncCloudExternalSessions")
+	}
+
+	// Regression (P1): switching an already-adopted external session must NOT tombstone its own ExternalKey,
+	// so incremental updates from the original external log still refresh in-place.
+	adoptedExtPath := filepath.Join(piDir, "2026-12-25T10-20-00-000Z_ext-refresh-1.jsonl")
+	initialExt := strings.Join([]string{
+		`{"type":"session","timestamp":"2026-12-25T10:20:00Z","cwd":"/workspace/app"}`,
+		`{"type":"message","timestamp":"2026-12-25T10:20:01Z","message":{"role":"user","content":"外部初始提问"}}`,
+		`{"type":"message","timestamp":"2026-12-25T10:20:02Z","message":{"role":"assistant","content":"外部初始回答"}}`,
+	}, "\n") + "\n"
+	_ = os.WriteFile(adoptedExtPath, []byte(initialExt), 0o644)
+	adoptedSess, err := mgr.AdoptExternalSession(ctx, "pi", "ext-refresh-1", adoptedExtPath)
+	if err != nil {
+		t.Fatalf("AdoptExternalSession ext-refresh-1: %v", err)
+	}
+	if err := mgr.SwitchWorker(ctx, adoptedSess.ID, "codex"); err != nil {
+		t.Fatalf("SwitchWorker adopted external session: %v", err)
+	}
+	if st.IsExternalKeyDismissed(ctx, "pi:ext-refresh-1") {
+		t.Fatalf("switching an adopted external session must not tombstone its own ExternalKey")
+	}
+	appendedExt := initialExt + `{"type":"message","timestamp":"2026-12-25T10:25:00Z","message":{"role":"user","content":"外部追加提问"}}` + "\n"
+	_ = os.WriteFile(adoptedExtPath, []byte(appendedExt), 0o644)
+	if _, err := mgr.SyncCloudExternalSessions(ctx, true); err != nil {
+		t.Fatalf("SyncCloudExternalSessions after adopted switch: %v", err)
+	}
+	evs, _ := mgr.ReplayEvents(ctx, adoptedSess.ID, 0)
+	foundAppended := false
+	for _, ev := range evs {
+		if strings.Contains(string(ev.Payload), "外部追加提问") {
+			foundAppended = true
+			break
+		}
+	}
+	if !foundAppended {
+		t.Fatalf("expected incremental refresh on switched adopted external session, got %d events", len(evs))
+	}
+}
+
+type staticNativeMockHandle struct {
+	nativeID string
+	ch       chan core.CanonicalEvent
+}
+
+func (h *staticNativeMockHandle) Prompt(context.Context, worker.PromptInput) error { return nil }
+func (h *staticNativeMockHandle) Events() <-chan core.CanonicalEvent               { return h.ch }
+func (h *staticNativeMockHandle) Cancel(context.Context) error                     { return nil }
+func (h *staticNativeMockHandle) RespondApproval(context.Context, string, core.ApprovalDecision) error {
+	return nil
+}
+func (h *staticNativeMockHandle) Close() error                                     { return nil }
+func (h *staticNativeMockHandle) NativeSessionID() string                          { return h.nativeID }

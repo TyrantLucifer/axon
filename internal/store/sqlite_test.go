@@ -166,6 +166,26 @@ func TestDualPoolAndListAdoptedExternalKeys(t *testing.T) {
 		t.Fatalf("unexpected nativeIDs: %+v", nativeIDs)
 	}
 
+	// Verify rolled-over Super native session IDs are also reported in nativeIDs
+	// so cloud external session scans never re-import prior Super generations.
+	if _, err := st.CommitSuperRolloverTx(ctx, core.SuperRolloverSnapshot{
+		SessionID:           "sess_ext_1",
+		Zone:                "default",
+		Generation:          1,
+		Trigger:             "context_limit",
+		PrevNativeSessionID: "super_prev_native_1",
+		Status:              "active",
+	}); err != nil {
+		t.Fatalf("CommitSuperRolloverTx: %v", err)
+	}
+	_, nativeIDsAfterRollover, err := st.ListAdoptedExternalKeys(ctx)
+	if err != nil {
+		t.Fatalf("ListAdoptedExternalKeys after rollover: %v", err)
+	}
+	if !nativeIDsAfterRollover["super_prev_native_1"] {
+		t.Fatalf("expected rolled-over prev_native_session_id in nativeIDs, got %+v", nativeIDsAfterRollover)
+	}
+
 	// Verify :memory: uses shared single pool safely.
 	memSt, err := Open(":memory:")
 	if err != nil {

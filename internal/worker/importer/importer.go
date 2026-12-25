@@ -57,14 +57,16 @@ func NewRegistry(roots SourceRoots) *Registry {
 func (r *Registry) DiscoverAll(_ context.Context, limit int) ([]worker.ExternalSessionMeta, error) {
 	var all []worker.ExternalSessionMeta
 
-	all = append(all, scanDirWithHost(r.roots.CodexDir, "codex", "cloud", func(p string) bool {
-		return strings.HasSuffix(p, ".jsonl.zst") || strings.HasSuffix(p, ".jsonl")
-	}, extractCodexID)...)
+	isCodexExternalFile := func(p string) bool {
+		if !strings.HasSuffix(p, ".jsonl.zst") && !strings.HasSuffix(p, ".jsonl") {
+			return false
+		}
+		return !IsNonExternalCodexSession(p)
+	}
+	all = append(all, scanDirWithHost(r.roots.CodexDir, "codex", "cloud", isCodexExternalFile, extractCodexID)...)
 	if r.roots.CodexDir != "" {
 		archivedCodex := filepath.Join(filepath.Dir(r.roots.CodexDir), "archived_sessions")
-		all = append(all, scanDirWithHost(archivedCodex, "codex", "cloud", func(p string) bool {
-			return strings.HasSuffix(p, ".jsonl.zst") || strings.HasSuffix(p, ".jsonl")
-		}, extractCodexID)...)
+		all = append(all, scanDirWithHost(archivedCodex, "codex", "cloud", isCodexExternalFile, extractCodexID)...)
 	}
 
 	all = append(all, scanDirWithHost(r.roots.DSHDir, "deepseek", "cloud", func(p string) bool {
@@ -739,7 +741,13 @@ func scanImportedRoot(importedRoot string) []worker.ExternalSessionMeta {
 				return CanonicalExternalID(adapterName, p)
 			}
 			out = append(out, scanDirWithHost(adDir, adapterName, hostName, func(p string) bool {
-				return strings.HasSuffix(p, ".jsonl") || strings.HasSuffix(p, ".jsonl.zst") || strings.HasSuffix(p, ".jsonl.zstd") || strings.HasSuffix(p, ".json")
+				if !strings.HasSuffix(p, ".jsonl") && !strings.HasSuffix(p, ".jsonl.zst") && !strings.HasSuffix(p, ".jsonl.zstd") && !strings.HasSuffix(p, ".json") {
+					return false
+				}
+				if strings.EqualFold(adapterName, "codex") && IsNonExternalCodexSession(p) {
+					return false
+				}
+				return true
 			}, idFn)...)
 		}
 	}
@@ -965,6 +973,80 @@ func extractCodexID(path string) string {
 		}
 	}
 	return base
+}
+
+// IsNonExternalCodexSession inspects only the first line (`session_meta`) of a Codex rollout
+// log (.jsonl or .jsonl.zst) and returns true when the rollout is NOT an independent interactive
+// external Codex conversation:
+//   - originator == "axon": created natively by Axon's codex app-server; re-importing after
+//     /switch, rollover, or a startup race creates an incomplete duplicate session.
+//   - originator == "codex_exec" or source == "exec": non-interactive one-shot `codex exec`
+//     subprocess (e.g., spawned by another agent such as Gemini/Claude via shell, or Axon's
+//     exec fallback driver).
+//   - source is an object containing "subagent": Codex's internal subagent thread (analogous to
+//     Claude Code's `/subagents/` directory).
+//
+// Files without a `session_meta` header fail open (return false) so legacy or synthetic logs
+// remain discoverable.
+func IsNonExternalCodexSession(sourcePath string) bool {
+	f, err := os.Open(sourcePath)
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+
+	var reader io.Reader = f
+	if strings.HasSuffix(sourcePath, ".zst") || strings.HasSuffix(sourcePath, ".zstd") {
+		dec, err := zstd.NewReader(f)
+		if err != nil {
+			return false
+		}
+		defer dec.Close()
+		reader = dec
+	}
+
+	// Cap line-1 reads at 2 MiB to handle large base_instructions safely without unbounded memory.
+	br := bufio.NewReaderSize(io.LimitReader(reader, 2<<20), 64*1024)
+	rawLine, err := br.ReadBytes('\n')
+	if len(rawLine) == 0 && err != nil {
+		return false
+	}
+	line := strings.TrimSpace(string(rawLine))
+	if line == "" {
+		return false
+	}
+	var head struct {
+		Type    string `json:"type"`
+		Payload struct {
+			Originator string          `json:"originator"`
+			Source     json.RawMessage `json:"source"`
+		} `json:"payload"`
+	}
+	if err := json.Unmarshal([]byte(line), &head); err != nil || head.Type != "session_meta" {
+		return false
+	}
+	orig := strings.TrimSpace(head.Payload.Originator)
+	if strings.EqualFold(orig, "axon") || strings.EqualFold(orig, "codex_exec") {
+		return true
+	}
+	rawSrc := strings.TrimSpace(string(head.Payload.Source))
+	if rawSrc == "" || rawSrc == "null" {
+		return false
+	}
+	var srcStr string
+	if json.Unmarshal(head.Payload.Source, &srcStr) == nil {
+		if strings.EqualFold(strings.TrimSpace(srcStr), "exec") {
+			return true
+		}
+		return false
+	}
+	var srcObj map[string]any
+	if json.Unmarshal(head.Payload.Source, &srcObj) == nil {
+		if _, isSubagent := srcObj["subagent"]; isSubagent {
+			return true
+		}
+	}
+	return false
 }
 
 func extractWorkdir(m map[string]any) string {
