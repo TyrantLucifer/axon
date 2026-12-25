@@ -68,12 +68,39 @@ const DELIVERY_OPTIONS: Array<{ value: DeliveryMode; label: string; desc: string
   },
 ];
 
-const DELIVERY_LABELS: Record<string, string> = {
-  private: "仅私聊/工作台",
-  thread_confirm: "确认后回话题",
-  thread_auto: "直发回话题",
-  bot_card: "Bot 隐私卡片",
+const DELIVERY_LABELS: Record<string, { label: string; cls: string }> = {
+  private: { label: "仅私聊/工作台", cls: "is-private" },
+  thread_confirm: { label: "确认后回话题", cls: "is-workspace" },
+  thread_auto: { label: "直发回话题", cls: "is-inplace" },
+  bot_card: { label: "Bot 隐私卡片", cls: "is-workspace" },
 };
+
+const SCENE_CHEAT_SHEET: Array<{
+  scene: string;
+  syntax: string;
+  desc: string;
+}> = [
+  {
+    scene: "同事群 · /a 快捷指令",
+    syntax: "/a <内容>",
+    desc: "带当前上下文交给 LLM（有 Bot 群 0.1s 弹无按钮隐私 Bot 卡片，无 Bot 群通过个人 OAuth 搜索捕捉并私密回执）",
+  },
+  {
+    scene: "同事群（有 Bot）· 隐私卡片",
+    syntax: "@Axon <内容>",
+    desc: "0.1s 弹出无按钮隐私 Bot 流式卡片（自动隐藏控制按钮、Token 与工具细节）",
+  },
+  {
+    scene: "任意群 · 私密主脑",
+    syntax: "/super 或 /a? <内容>",
+    desc: "携带群上下文私密交给中央主脑（Axon Core），结果强制仅发你私聊/工作台，绝不回群",
+  },
+  {
+    scene: "私聊 / 工作台 · 总控卡",
+    syntax: "/menu",
+    desc: "常用：/super /new /fork /stop /engine /todo /memo /send；更多：/tasks /diff /cron /workspace /history /case",
+  },
+];
 
 const QUICK_TEMPLATES: Array<{
   label: string;
@@ -373,145 +400,146 @@ export function CommandsPanel({ workers }: CommandsPanelProps) {
   };
 
   return (
-    <div className="commands-panel">
-      <div className="settings-section-head">
-        <div>
-          <h3 className="settings-section-title">
-            <Terminal size={18} />
-            <span>命令与 /a 分身规则</span>
-          </h3>
-          <p className="settings-section-desc">
-            同事群统一使用 <code>/a</code>、<code>@Axon</code>、<code>/super</code>；私聊与工作台保留完整控制命令，自定义命令存储在 <code>~/.axon/commands/*.md</code>。
-          </p>
-        </div>
-        <div className="commands-head-actions">
-          <button
-            type="button"
-            className="btn-ghost btn-sm"
-            onClick={() => void loadAll()}
-            disabled={loading}
-          >
-            <RefreshCw size={14} className={loading ? "spin" : ""} />
-            <span>刷新</span>
-          </button>
-          <button
-            type="button"
-            className="btn-primary btn-sm"
-            onClick={() => openNewDraft()}
-          >
-            <Plus size={14} />
-            <span>新建自定义命令</span>
-          </button>
-        </div>
-      </div>
-
+    <div className="cmd-panel">
       {toast && (
-        <div className="settings-toast">
+        <div className="cmd-banner is-success">
           <CheckCircle2 size={14} />
           <span>{toast}</span>
         </div>
       )}
       {errorMsg && (
-        <div className="settings-error">
+        <div className="cmd-banner is-error">
           <AlertTriangle size={14} />
           <span>{errorMsg}</span>
         </div>
       )}
 
-      {/* 1. Concise Unified Scene Cheat Sheet */}
-      <section className="settings-card commands-section">
-        <div className="commands-card-header">
-          <div className="commands-card-title">
-            <BookOpen size={15} />
-            <span>全场景使用速览</span>
+      {/* 1. Header & Unified Scene Cheat Sheet */}
+      <section className="ax-card">
+        <div className="cmd-section-head">
+          <div className="cmd-section-intro">
+            <div className="ax-card-title">
+              <Terminal size={16} />
+              <span>命令与 /a 快捷规则</span>
+            </div>
+            <p className="ax-card-desc">
+              同事群统一使用 <code>/a</code>、<code>@Axon</code>、<code>/super</code>；私聊与工作台保留完整控制命令，自定义命令存储在 <code>~/.axon/commands/*.md</code>。
+            </p>
+          </div>
+          <div className="cmd-head-actions">
+            <button
+              type="button"
+              className="ax-btn ax-btn-sm"
+              onClick={() => void loadAll()}
+              disabled={loading}
+            >
+              <RefreshCw size={13} className={loading ? "spin" : ""} />
+              <span>刷新</span>
+            </button>
+            <button
+              type="button"
+              className="ax-btn ax-btn-sm ax-btn-primary"
+              onClick={() => openNewDraft()}
+            >
+              <Plus size={14} />
+              <span>新建自定义命令</span>
+            </button>
           </div>
         </div>
-        <div className="commands-quick-templates">
-          <div className="commands-quick-tpl-btn" style={{ cursor: "default" }}>
-            <strong>同事群 · /a &lt;内容&gt;</strong>
-            <span>带当前上下文交给 LLM（有 Bot 群 0.1s 弹无按钮隐私 Bot 卡片，无 Bot 群通过个人 OAuth 搜索捕捉并私密回执）</span>
-          </div>
-          <div className="commands-quick-tpl-btn" style={{ cursor: "default" }}>
-            <strong>同事群（有 Bot）· @Axon &lt;内容&gt;</strong>
-            <span>0.1s 弹出无按钮隐私 Bot 流式卡片（自动隐藏控制按钮、Token 与工具细节）</span>
-          </div>
-          <div className="commands-quick-tpl-btn" style={{ cursor: "default" }}>
-            <strong>任意群 · /super 或 /a? &lt;内容&gt;</strong>
-            <span>携带群上下文私密交给中央主脑（Axon Core），结果强制仅发你私聊/工作台，绝不回群</span>
-          </div>
-          <div className="commands-quick-tpl-btn" style={{ cursor: "default" }}>
-            <strong>私聊 / 工作台 · /menu 总控卡</strong>
-            <span>常用：/super /new /fork /stop /engine /todo /memo /send；更多：/tasks /diff /cron /workspace /history /case</span>
-          </div>
+
+        <div className="cmd-subsection-label">
+          <BookOpen size={14} />
+          <span>全场景使用速览</span>
+        </div>
+        <div className="cmd-scene-grid">
+          {SCENE_CHEAT_SHEET.map((item) => (
+            <div key={item.scene} className="cmd-scene-card">
+              <div className="cmd-scene-head">
+                <strong className="cmd-scene-title">{item.scene}</strong>
+                <code className="cmd-name-code">{item.syntax}</code>
+              </div>
+              <p className="cmd-scene-desc">{item.desc}</p>
+            </div>
+          ))}
         </div>
       </section>
 
       {/* 2. Custom Commands Manager */}
-      <section className="settings-card commands-section">
-        <div className="commands-card-header">
-          <div className="commands-card-title">
-            <Sparkles size={15} />
-            <span>自定义命令（{customCommands.length}）</span>
+      <section className="ax-card">
+        <div className="cmd-section-head">
+          <div>
+            <div className="ax-card-title">
+              <Sparkles size={16} />
+              <span>自定义命令</span>
+              <span className="cmd-count-pill">{customCommands.length}</span>
+            </div>
+            <p className="ax-card-desc">
+              私聊 / Web 直接敲 <code>/命令名</code>，同事群敲 <code>/a 命令名</code>。
+            </p>
           </div>
-          <span className="settings-muted-hint">
-            私聊/Web 直接敲 <code>/命令名</code>，同事群敲 <code>/a 命令名</code>
-          </span>
         </div>
 
         {customWarnings.length > 0 && (
-          <div className="commands-warning-banner">
-            <AlertTriangle size={14} />
-            <div>
-              {customWarnings.map((w, idx) => (
-                <div key={idx}>{w}</div>
-              ))}
+          <div className="cmd-warning-box">
+            <div className="cmd-warning-title">
+              <AlertTriangle size={14} />
+              <span>检测到命令加载或命名冲突告警（共 {customWarnings.length} 条）</span>
             </div>
+            <ul className="cmd-warning-list">
+              {customWarnings.map((w, idx) => (
+                <li key={idx}>{w}</li>
+              ))}
+            </ul>
           </div>
         )}
 
-        <div className="commands-quick-templates">
+        <div className="cmd-quick-templates">
           {QUICK_TEMPLATES.map((tpl) => (
             <button
               key={tpl.label}
               type="button"
-              className="commands-quick-tpl-btn"
+              className="cmd-quick-tpl-btn"
               onClick={() => openNewDraft(tpl.draft)}
             >
-              <strong>+ {tpl.label}</strong>
-              <span>{tpl.desc}</span>
+              <span className="cmd-quick-tpl-title">
+                <Plus size={13} />
+                <span>{tpl.label}</span>
+              </span>
+              <span className="cmd-quick-tpl-desc">{tpl.desc}</span>
             </button>
           ))}
         </div>
 
         {loading ? (
-          <div className="commands-loading">
+          <div className="cmd-empty-box">
             <Loader2 size={16} className="spin" />
             <span>正在加载命令列表...</span>
           </div>
         ) : customCommands.length === 0 ? (
-          <div className="commands-empty">
-            暂无自定义命令。点上方模板或「新建自定义命令」即可创建。
+          <div className="cmd-empty-box is-column">
+            <span>暂无自定义命令。点上方模板或「新建自定义命令」即可创建。</span>
           </div>
         ) : (
-          <div className="commands-custom-grid">
+          <div className="agents-grid cmd-custom-grid">
             {customCommands.map((mf) => {
               const del = normalizeDelivery(mf.delivery);
+              const delMeta = DELIVERY_LABELS[del] ?? { label: del, cls: "is-private" };
               return (
-                <div key={mf.name} className="commands-custom-card">
-                  <div className="commands-custom-top">
-                    <div className="commands-custom-title-row">
-                      <code className="commands-slug">/{mf.name}</code>
-                      <span className="commands-badge">
-                        {DELIVERY_LABELS[del] || del}
+                <article key={mf.name} className="agent-preset-card">
+                  <div className="cmd-card-head">
+                    <div className="cmd-card-title-row">
+                      <code className="cmd-name-code">/{mf.name}</code>
+                      <span className={`cmd-vis-pill ${delMeta.cls}`}>
+                        {delMeta.label}
                       </span>
                       {mf.needs_group_context && (
-                        <span className="commands-badge">含群上下文</span>
+                        <span className="agent-meta-pill">含群上下文</span>
                       )}
                     </div>
-                    <div className="commands-custom-actions">
+                    <div className="cmd-card-actions">
                       <button
                         type="button"
-                        className="btn-ghost btn-xs"
+                        className="icon-btn"
                         onClick={() => openEditDraft(mf)}
                         title="编辑"
                       >
@@ -520,7 +548,7 @@ export function CommandsPanel({ workers }: CommandsPanelProps) {
                       {confirmDelete === mf.name ? (
                         <button
                           type="button"
-                          className="btn-danger btn-xs"
+                          className="ax-btn ax-btn-sm ax-btn-danger"
                           disabled={deletingName === mf.name}
                           onClick={() => void handleDelete(mf.name)}
                         >
@@ -529,7 +557,7 @@ export function CommandsPanel({ workers }: CommandsPanelProps) {
                       ) : (
                         <button
                           type="button"
-                          className="btn-ghost btn-xs"
+                          className="icon-btn"
                           onClick={() => setConfirmDelete(mf.name)}
                           title="删除"
                         >
@@ -538,21 +566,27 @@ export function CommandsPanel({ workers }: CommandsPanelProps) {
                       )}
                     </div>
                   </div>
-                  <p className="commands-custom-summary">{mf.summary}</p>
-                  <div className="commands-custom-meta">
-                    <span>目标: {formatTargetLabel(mf.target, presets)}</span>
-                    {mf.skill && <span>Skill: {mf.skill}</span>}
-                    {mf.aliases && mf.aliases.length > 0 && (
-                      <span>别名: {mf.aliases.map((a) => `/${a}`).join(" ")}</span>
+                  {mf.summary && <p className="agent-card-desc">{mf.summary}</p>}
+                  <div className="agent-card-meta">
+                    <span className="agent-meta-pill">
+                      目标: {formatTargetLabel(mf.target, presets)}
+                    </span>
+                    {mf.skill && (
+                      <span className="agent-meta-pill skill">Skill: {mf.skill}</span>
                     )}
+                    {(mf.aliases ?? []).map((a) => (
+                      <code key={a} className="agent-alias-chip subtle">
+                        /{a}
+                      </code>
+                    ))}
                   </div>
                   {mf.conflict_warning && (
-                    <div className="commands-inline-warn">
+                    <div className="cmd-inline-warn">
                       <AlertTriangle size={12} />
                       <span>{mf.conflict_warning}</span>
                     </div>
                   )}
-                </div>
+                </article>
               );
             })}
           </div>
@@ -560,23 +594,25 @@ export function CommandsPanel({ workers }: CommandsPanelProps) {
       </section>
 
       {/* 3. Loaded Command Catalog */}
-      <section className="settings-card commands-section">
-        <div className="commands-card-header">
-          <div className="commands-card-title">
-            <FileText size={15} />
-            <span>已加载斜杠命令（{filteredCatalog.length}）</span>
+      <section className="ax-card">
+        <div className="cmd-section-head">
+          <div className="ax-card-title">
+            <FileText size={16} />
+            <span>已加载斜杠命令</span>
+            <span className="cmd-count-pill">{filteredCatalog.length}</span>
           </div>
-          <div className="commands-catalog-controls">
-            <div className="commands-search-box">
-              <Search size={13} />
+          <div className="cmd-filter-controls">
+            <div className="cmd-search-wrap">
+              <Search size={13} className="cmd-search-icon" />
               <input
                 type="text"
+                className="input sm cmd-search-input"
                 placeholder="筛选命令..."
                 value={catalogQuery}
                 onChange={(e) => setCatalogQuery(e.target.value)}
               />
             </div>
-            <div className="commands-kind-pills">
+            <div className="ax-segmented" role="tablist" aria-label="命令来源筛选">
               {(
                 [
                   { id: "all", label: "全部" },
@@ -587,7 +623,9 @@ export function CommandsPanel({ workers }: CommandsPanelProps) {
                 <button
                   key={k.id}
                   type="button"
-                  className={`commands-pill ${catalogKind === k.id ? "is-active" : ""}`}
+                  role="tab"
+                  aria-selected={catalogKind === k.id}
+                  className={`ax-segmented-btn ${catalogKind === k.id ? "is-active" : ""}`}
                   onClick={() => setCatalogKind(k.id)}
                 >
                   {k.label}
@@ -597,52 +635,62 @@ export function CommandsPanel({ workers }: CommandsPanelProps) {
           </div>
         </div>
 
-        <div className="commands-catalog-list">
-          {filteredCatalog.map((entry) => (
-            <div key={entry.name} className="commands-catalog-row">
-              <div className="commands-catalog-main">
-                <div className="commands-catalog-head">
-                  <code className="commands-slug">/{entry.name}</code>
-                  {entry.is_custom && <span className="commands-badge">自定义</span>}
-                  {entry.aliases && entry.aliases.length > 0 && (
-                    <span className="settings-muted-hint">
-                      别名: {entry.aliases.map((a) => `/${a}`).join(" ")}
+        {filteredCatalog.length === 0 ? (
+          <div className="cmd-empty-box">
+            <span>没有匹配的命令。</span>
+          </div>
+        ) : (
+          <div className="cmd-catalog-list">
+            {filteredCatalog.map((entry) => (
+              <div key={entry.name} className="cmd-catalog-row">
+                <div className="cmd-catalog-main">
+                  <div className="cmd-catalog-title-row">
+                    <code className="cmd-name-code">/{entry.name}</code>
+                    <span className={`cmd-origin-tag ${entry.is_custom ? "is-custom" : ""}`}>
+                      {entry.is_custom ? "自定义" : "内置"}
                     </span>
+                    {(entry.aliases ?? []).map((a) => (
+                      <code key={a} className="agent-alias-chip subtle">
+                        /{a}
+                      </code>
+                    ))}
+                  </div>
+                  <div className="cmd-catalog-summary">{entry.summary}</div>
+                  {entry.usage && (
+                    <div className="cmd-catalog-meta-line">
+                      <span className="cmd-meta-note">用法:</span>
+                      <code className="cmd-usage-code">{entry.usage}</code>
+                    </div>
                   )}
                 </div>
-                <div className="commands-catalog-summary">{entry.summary}</div>
-                {entry.usage && (
-                  <div className="commands-catalog-usage">
-                    用法: <code>{entry.usage}</code>
-                  </div>
-                )}
               </div>
-            </div>
-          ))}
-        </div>
+            ))}
+          </div>
+        )}
       </section>
 
       {/* Create / Edit Modal */}
       {draft && (
         <div className="modal-backdrop" onClick={() => !saving && setDraft(null)}>
-          <div className="modal-card commands-modal" onClick={(e) => e.stopPropagation()}>
-            <div className="modal-head">
-              <h4>{draft.isNew ? "新建自定义命令" : `编辑 /${draft.name}`}</h4>
+          <div className="modal-card agent-modal" onClick={(e) => e.stopPropagation()}>
+            <div className="modal-header">
+              <h3>{draft.isNew ? "新建自定义命令" : `编辑自定义命令：/${draft.name}`}</h3>
               <button
                 type="button"
-                className="btn-ghost btn-xs"
+                className="icon-btn"
                 onClick={() => !saving && setDraft(null)}
               >
                 <X size={15} />
               </button>
             </div>
 
-            <div className="modal-body commands-modal-body">
-              <div className="commands-form-grid">
+            <div className="modal-form">
+              <div className="sched-form-row two-col">
                 <label className="utility-field">
                   <span className="utility-field-label">命令名 (slug) *</span>
                   <input
                     type="text"
+                    className="input mono"
                     value={draft.name}
                     disabled={!draft.isNew}
                     placeholder="如 summary"
@@ -654,23 +702,27 @@ export function CommandsPanel({ workers }: CommandsPanelProps) {
                   <span className="utility-field-label">别名（逗号分隔，可选）</span>
                   <input
                     type="text"
+                    className="input mono"
                     value={draft.aliasesText}
                     placeholder="如 总结"
                     onChange={(e) => setDraft({ ...draft, aliasesText: e.target.value })}
                   />
                 </label>
+              </div>
 
-                <label className="utility-field commands-form-span2">
-                  <span className="utility-field-label">一句话说明</span>
-                  <input
-                    type="text"
-                    value={draft.summary}
-                    placeholder="总结当前话题要点与待办"
-                    onChange={(e) => setDraft({ ...draft, summary: e.target.value })}
-                  />
-                </label>
+              <label className="utility-field">
+                <span className="utility-field-label">一句话说明</span>
+                <input
+                  type="text"
+                  className="input"
+                  value={draft.summary}
+                  placeholder="总结当前话题要点与待办"
+                  onChange={(e) => setDraft({ ...draft, summary: e.target.value })}
+                />
+              </label>
 
-                <label className="utility-field">
+              <div className="sched-form-row two-col">
+                <div className="utility-field">
                   <span className="utility-field-label">执行目标</span>
                   <SelectMenu
                     value={draft.target}
@@ -683,9 +735,9 @@ export function CommandsPanel({ workers }: CommandsPanelProps) {
                       })
                     }
                   />
-                </label>
+                </div>
 
-                <label className="utility-field">
+                <div className="utility-field">
                   <span className="utility-field-label">回复投递方式 (delivery)</span>
                   <SelectMenu
                     value={draft.target === "super" ? "private" : draft.delivery}
@@ -694,18 +746,20 @@ export function CommandsPanel({ workers }: CommandsPanelProps) {
                       setDraft({ ...draft, delivery: normalizeDelivery(v) })
                     }
                   />
-                </label>
+                </div>
+              </div>
 
-                <label className="utility-field">
+              <div className="sched-form-row two-col">
+                <div className="utility-field">
                   <span className="utility-field-label">绑定 Skill（可选）</span>
                   <SelectMenu
                     value={draft.skill}
                     options={skillOptions}
                     onChange={(v) => setDraft({ ...draft, skill: v })}
                   />
-                </label>
+                </div>
 
-                <label className="utility-field commands-checkbox-field">
+                <label className="cmd-checkbox-label cmd-checkbox-align">
                   <input
                     type="checkbox"
                     checked={draft.needs_group_context}
@@ -717,51 +771,53 @@ export function CommandsPanel({ workers }: CommandsPanelProps) {
                 </label>
               </div>
 
-              <div className="commands-tpl-head">
-                <span className="utility-field-label">
-                  提示词模板（支持 <code>{"{{args}}"}</code>、<code>{"{{quoted}}"}</code>、
-                  <code>{"{{group_context}}"}</code>）
-                </span>
-                <button
-                  type="button"
-                  className="btn-ghost btn-xs"
-                  onClick={() => setShowPreview((p) => !p)}
-                >
-                  <Eye size={13} />
-                  <span>{showPreview ? "返回编辑" : "预览 .md"}</span>
-                </button>
+              <div className="utility-field">
+                <div className="cmd-tpl-head">
+                  <span className="utility-field-label">
+                    提示词模板（支持 <code>{"{{args}}"}</code>、<code>{"{{quoted}}"}</code>、
+                    <code>{"{{group_context}}"}</code>）
+                  </span>
+                  <button
+                    type="button"
+                    className="ax-btn ax-btn-sm"
+                    onClick={() => setShowPreview((p) => !p)}
+                  >
+                    <Eye size={13} />
+                    <span>{showPreview ? "返回编辑" : "预览 .md"}</span>
+                  </button>
+                </div>
+
+                {showPreview ? (
+                  <pre className="cmd-md-preview">{formatMarkdownPreview(draft)}</pre>
+                ) : (
+                  <textarea
+                    className="textarea cmd-tpl-textarea"
+                    rows={7}
+                    value={draft.template}
+                    placeholder="输入提示词模板..."
+                    onChange={(e) => setDraft({ ...draft, template: e.target.value })}
+                  />
+                )}
               </div>
 
-              {showPreview ? (
-                <pre className="commands-md-preview">{formatMarkdownPreview(draft)}</pre>
-              ) : (
-                <textarea
-                  className="commands-tpl-textarea"
-                  rows={7}
-                  value={draft.template}
-                  placeholder="输入提示词模板..."
-                  onChange={(e) => setDraft({ ...draft, template: e.target.value })}
-                />
-              )}
-            </div>
-
-            <div className="modal-foot">
-              <button
-                type="button"
-                className="btn-ghost btn-sm"
-                onClick={() => setDraft(null)}
-                disabled={saving}
-              >
-                取消
-              </button>
-              <button
-                type="button"
-                className="btn-primary btn-sm"
-                onClick={() => void saveDraft()}
-                disabled={saving}
-              >
-                {saving ? "保存中..." : "保存并热重载"}
-              </button>
+              <div className="modal-actions">
+                <button
+                  type="button"
+                  className="ax-btn ax-btn-sm"
+                  onClick={() => setDraft(null)}
+                  disabled={saving}
+                >
+                  取消
+                </button>
+                <button
+                  type="button"
+                  className="ax-btn ax-btn-sm ax-btn-primary"
+                  onClick={() => void saveDraft()}
+                  disabled={saving}
+                >
+                  {saving ? "保存中..." : "保存并热重载"}
+                </button>
+              </div>
             </div>
           </div>
         </div>

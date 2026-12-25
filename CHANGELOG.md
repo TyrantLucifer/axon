@@ -2,6 +2,10 @@
 
 All notable changes to **Axon** are documented in this file.
 
+## [v0.1.4] - 2026-12-25
+
+- Restore Axon design system styles in Settings -> Extensions -> Commands Center (`CommandsPanel`), replacing undefined CSS classes with `ax-*`/`cmd-*` design tokens, adding responsive cheat-sheet and quick-template card styles, and adding a CSS class regression test.
+
 ## [v0.1.3] - 2026-12-25
 
 - Separate parent and delegated child sessions in the Web UI conversation sidebar with collapsible child subtrees (collapsed by default) for both Axon Core and regular parent sessions, indented tree connectors, live running child counts, one-click collapse-all, detached child grouping, and automatic ancestor expansion on search or active child selection.
