@@ -794,3 +794,294 @@ func (h *staticNativeMockHandle) RespondApproval(context.Context, string, core.A
 }
 func (h *staticNativeMockHandle) Close() error            { return nil }
 func (h *staticNativeMockHandle) NativeSessionID() string { return h.nativeID }
+
+func TestFreshCreatedSessionNotClassifiedOrArchivedAsNoise(t *testing.T) {
+	ctx := context.Background()
+	tmp := t.TempDir()
+	st, err := store.Open(filepath.Join(tmp, "axon.db"))
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	defer st.Close()
+
+	mgr := NewManager(Options{
+		DataDir:     tmp,
+		DefaultZone: "default",
+		Utility: core.UtilityConfig{
+			AutoSummarize:       true,
+			Engine:              "pi",
+			Thinking:            "off",
+			AutoAdoptCloudLocal: boolPtrTest(true),
+			AutoClassifyAdopted: boolPtrTest(true),
+			AutoArchiveNoise:    boolPtrTest(true),
+			AutoConsolidateTags: boolPtrTest(false),
+		},
+		Store:     st,
+		Bus:       core.NewEventBus(),
+		Router:    core.NewRouter("mock", "mock"),
+		Importers: importer.NewRegistry(importer.SourceRoots{ImportedDir: filepath.Join(tmp, "imported")}),
+	})
+	mgr.RegisterWorker(mock.New())
+	defer mgr.Close()
+
+	var aiCalls int32
+	mgr.utilityRunner = func(_ context.Context, _ core.UtilityConfig, _, userPrompt string) (string, error) {
+		atomic.AddInt32(&aiCalls, 1)
+		t.Errorf("fresh empty session must NEVER be sent to LLM, got prompt: %s", userPrompt)
+		return `[{"id":"unexpected","category":"noise","tags":["闲聊","空会话"]}]`, nil
+	}
+
+	// Create a brand-new native session (writes seq=1 system.notice into events.jsonl).
+	fresh, err := mgr.CreateSession(ctx, "", "", "mock")
+	if err != nil {
+		t.Fatalf("CreateSession: %v", err)
+	}
+
+	// 1. resolveEffectiveMessageCount must recognize system.notice-only events.jsonl as 0 messages.
+	counts, err := st.IndexedSessionCounts(ctx)
+	if err != nil {
+		t.Fatalf("IndexedSessionCounts: %v", err)
+	}
+	if eff := mgr.resolveEffectiveMessageCount(fresh, counts, true); eff != 0 {
+		t.Fatalf("expected effective message count 0 for brand-new session with only system.notice, got %d", eff)
+	}
+
+	// 2. Periodic cloud scan sweep must NOT enqueue the brand-new empty session.
+	syncRes, err := mgr.SyncCloudExternalSessions(ctx, false)
+	if err != nil {
+		t.Fatalf("SyncCloudExternalSessions: %v", err)
+	}
+	if syncRes.EnqueuedAI != 0 {
+		t.Fatalf("expected EnqueuedAI=0 for brand-new empty draft, got %+v", syncRes)
+	}
+
+	// 3. Direct Stage 2 batch enrichment must NOT classify or archive the fresh draft.
+	mgr.processIngestEnrichBatch(ctx, []string{fresh.ID})
+	got, err := st.GetSession(ctx, fresh.ID)
+	if err != nil {
+		t.Fatalf("GetSession: %v", err)
+	}
+	if got.Category != "" || got.Status != core.SessionIdle {
+		t.Fatalf("fresh draft must remain unclassified and idle after ingest enrich, got category=%q status=%q tags=%v", got.Category, got.Status, got.Tags)
+	}
+
+	// 4. Manual batch AI classify must ALSO skip the fresh draft.
+	batchSt, err := mgr.StartBatchClassify(ctx, "ai", false, 0)
+	if err != nil {
+		t.Fatalf("StartBatchClassify: %v", err)
+	}
+	deadline := time.Now().Add(3 * time.Second)
+	for batchSt.Running && time.Now().Before(deadline) {
+		time.Sleep(20 * time.Millisecond)
+		batchSt = mgr.GetBatchClassifyStatus()
+	}
+	if atomic.LoadInt32(&aiCalls) != 0 {
+		t.Fatalf("expected 0 LLM calls for fresh empty draft, got %d", aiCalls)
+	}
+	got, _ = st.GetSession(ctx, fresh.ID)
+	if got.Category != "" || got.Status != core.SessionIdle {
+		t.Fatalf("fresh draft must remain unclassified and idle after batch classify, got category=%q status=%q", got.Category, got.Status)
+	}
+
+	// 5. ListSessions in-memory hydration must also keep Category empty (not fallback to research/noise).
+	list, err := mgr.ListSessions(ctx)
+	if err != nil {
+		t.Fatalf("ListSessions: %v", err)
+	}
+	if len(list) != 1 || list[0].Category != "" {
+		t.Fatalf("expected ListSessions to keep fresh draft unclassified, got %+v", list)
+	}
+}
+
+func TestSendPromptClearsUnlockedNoiseClassification(t *testing.T) {
+	ctx := context.Background()
+	tmp := t.TempDir()
+	st, err := store.Open(filepath.Join(tmp, "axon.db"))
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	defer st.Close()
+
+	mgr := NewManager(Options{
+		DataDir: tmp,
+		Store:   st,
+		Bus:     core.NewEventBus(),
+		Router:  core.NewRouter("mock", "mock"),
+	})
+	mgr.RegisterWorker(mock.New())
+	defer mgr.Close()
+
+	// Session 1: previously auto-marked noise (unlocked) and archived.
+	autoNoise, err := mgr.CreateSession(ctx, "", "", "mock")
+	if err != nil {
+		t.Fatalf("CreateSession autoNoise: %v", err)
+	}
+	if _, err := st.UpdateSessionClassificationAuto(ctx, autoNoise.ID, core.SessionCategoryNoise, []string{"闲聊", "空会话"}); err != nil {
+		t.Fatalf("UpdateSessionClassificationAuto: %v", err)
+	}
+	if _, err := st.UpdateSessionArchiveNoiseAuto(ctx, autoNoise.ID); err != nil {
+		t.Fatalf("UpdateSessionArchiveNoiseAuto: %v", err)
+	}
+
+	// Session 2: manually locked as noise by the user -> must stay locked even when prompted.
+	lockedNoise, err := mgr.CreateSession(ctx, "手动标记无效", "", "mock")
+	if err != nil {
+		t.Fatalf("CreateSession lockedNoise: %v", err)
+	}
+	if err := st.UpdateSessionClassification(ctx, lockedNoise.ID, core.SessionCategoryNoise, []string{"手动"}, true); err != nil {
+		t.Fatalf("UpdateSessionClassification: %v", err)
+	}
+
+	if err := mgr.SendPrompt(ctx, autoNoise.ID, "web", "帮我排查线上接口 500 报错"); err != nil {
+		t.Fatalf("SendPrompt autoNoise: %v", err)
+	}
+	if err := mgr.SendPrompt(ctx, lockedNoise.ID, "web", "继续记录这条手动标记的会话"); err != nil {
+		t.Fatalf("SendPrompt lockedNoise: %v", err)
+	}
+
+	// Wait briefly for mock worker turn completion so SQLite updates settle cleanly.
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		if !mgr.isSessionSlotRunning(autoNoise.ID) && !mgr.isSessionSlotRunning(lockedNoise.ID) {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+
+	gotAuto, err := st.GetSession(ctx, autoNoise.ID)
+	if err != nil {
+		t.Fatalf("GetSession autoNoise: %v", err)
+	}
+	if gotAuto.Category != "" || len(gotAuto.Tags) != 0 || gotAuto.Status == core.SessionArchived {
+		t.Fatalf("expected SendPrompt to clear unlocked noise category/tags & unarchive, got category=%q tags=%v status=%q", gotAuto.Category, gotAuto.Tags, gotAuto.Status)
+	}
+
+	gotLocked, err := st.GetSession(ctx, lockedNoise.ID)
+	if err != nil {
+		t.Fatalf("GetSession lockedNoise: %v", err)
+	}
+	if gotLocked.Category != core.SessionCategoryNoise || !gotLocked.CategoryLocked {
+		t.Fatalf("expected locked noise category preserved, got category=%q locked=%v", gotLocked.Category, gotLocked.CategoryLocked)
+	}
+}
+
+func TestNoiseAutoArchiveRespectsGraceWindow(t *testing.T) {
+	ctx := context.Background()
+	tmp := t.TempDir()
+	st, err := store.Open(filepath.Join(tmp, "axon.db"))
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	defer st.Close()
+
+	mgr := NewManager(Options{
+		DataDir:     tmp,
+		DefaultZone: "default",
+		Utility: core.UtilityConfig{
+			Engine:              "pi",
+			AutoClassifyAdopted: boolPtrTest(true),
+			AutoArchiveNoise:    boolPtrTest(true),
+			AutoConsolidateTags: boolPtrTest(false),
+		},
+		Store:  st,
+		Bus:    core.NewEventBus(),
+		Router: core.NewRouter("mock", "mock"),
+	})
+	defer mgr.Close()
+
+	now := time.Now().UTC()
+	freshProbe := core.Session{
+		ID: "sess_fresh_probe", Title: "你是谁？",
+		Status: core.SessionIdle, Zone: "default",
+		CreatedAt: now.Add(-2 * time.Minute),
+		UpdatedAt: now.Add(-2 * time.Minute),
+	}
+	staleProbe := core.Session{
+		ID: "sess_stale_probe", Title: "你是谁？",
+		Status: core.SessionIdle, Zone: "default",
+		CreatedAt: now.Add(-30 * time.Minute),
+		UpdatedAt: now.Add(-30 * time.Minute),
+	}
+	for _, s := range []core.Session{freshProbe, staleProbe} {
+		if err := st.CreateSession(ctx, s); err != nil {
+			t.Fatalf("CreateSession %s: %v", s.ID, err)
+		}
+		_ = st.ReplaceSessionTimeline(ctx, s.ID, []store.TimelineMessage{
+			{Seq: 1, Role: "user", Worker: "mock", Surface: "web", Content: "你是谁？", CreatedAt: s.CreatedAt},
+		})
+	}
+
+	mgr.processIngestEnrichBatch(ctx, []string{freshProbe.ID, staleProbe.ID})
+
+	gotFresh, _ := st.GetSession(ctx, freshProbe.ID)
+	gotStale, _ := st.GetSession(ctx, staleProbe.ID)
+
+	if gotFresh.Category != core.SessionCategoryNoise {
+		t.Fatalf("expected fresh probe classified as noise, got %q", gotFresh.Category)
+	}
+	if gotFresh.Status == core.SessionArchived {
+		t.Fatalf("fresh noise session within grace window must NOT be auto-archived yet, got status=%q", gotFresh.Status)
+	}
+	if gotStale.Category != core.SessionCategoryNoise || gotStale.Status != core.SessionArchived {
+		t.Fatalf("stale noise session beyond grace window should be auto-archived, got category=%q status=%q", gotStale.Category, gotStale.Status)
+	}
+}
+
+func TestStaleLLMNoiseResultSkippedWhenSessionBecomesActive(t *testing.T) {
+	ctx := context.Background()
+	tmp := t.TempDir()
+	st, err := store.Open(filepath.Join(tmp, "axon.db"))
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	defer st.Close()
+
+	mgr := NewManager(Options{
+		DataDir:     tmp,
+		DefaultZone: "default",
+		Utility: core.UtilityConfig{
+			Engine:              "pi",
+			AutoClassifyAdopted: boolPtrTest(true),
+			AutoArchiveNoise:    boolPtrTest(true),
+			AutoConsolidateTags: boolPtrTest(false),
+		},
+		Store:  st,
+		Bus:    core.NewEventBus(),
+		Router: core.NewRouter("mock", "mock"),
+	})
+	defer mgr.Close()
+
+	oldAt := time.Now().UTC().Add(-30 * time.Minute)
+	sess := core.Session{
+		ID: "sess_midflight_race", Title: "旧会话标题",
+		Status: core.SessionIdle, Zone: "default",
+		CreatedAt: oldAt,
+		UpdatedAt: oldAt,
+	}
+	if err := st.CreateSession(ctx, sess); err != nil {
+		t.Fatalf("CreateSession: %v", err)
+	}
+	_ = st.ReplaceSessionTimeline(ctx, sess.ID, []store.TimelineMessage{
+		{Seq: 1, Role: "user", Worker: "mock", Surface: "web", Content: "旧消息需要 LLM 分类", CreatedAt: oldAt},
+		{Seq: 2, Role: "assistant", Worker: "mock", Surface: "web", Content: "收到", CreatedAt: oldAt},
+	})
+
+	mgr.utilityRunner = func(_ context.Context, _ core.UtilityConfig, _, _ string) (string, error) {
+		// Simulate the user resuming/sending a message while the LLM call is in flight,
+		// advancing updated_at before the stale LLM response returns.
+		cur, _ := st.GetSession(ctx, sess.ID)
+		cur.Title = "用户新发送的排查问题"
+		_ = st.UpdateSession(ctx, cur)
+		return `[{"id":"sess_midflight_race","category":"noise","tags":["闲聊","空会话"]}]`, nil
+	}
+
+	mgr.processIngestEnrichBatch(ctx, []string{sess.ID})
+
+	got, err := st.GetSession(ctx, sess.ID)
+	if err != nil {
+		t.Fatalf("GetSession: %v", err)
+	}
+	if got.Category != "" || got.Status == core.SessionArchived {
+		t.Fatalf("stale LLM noise result must not overwrite or archive a session updated mid-flight, got category=%q status=%q", got.Category, got.Status)
+	}
+}

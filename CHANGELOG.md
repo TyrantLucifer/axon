@@ -2,6 +2,10 @@
 
 All notable changes to **Axon** are documented in this file.
 
+## [v0.1.7] - 2026-12-25
+
+- Prevent newly created empty interactive sessions from being prematurely classified as `noise` or auto-archived before the user sends their first message: inspect small `events.jsonl` files for real conversation events in `resolveEffectiveMessageCount`, skip fresh unstarted drafts and running sessions in periodic/batch classification, enforce a uniform freshness grace window + `category = 'noise'` SQL guard on auto-archive, discard stale mid-flight LLM classification results when session state advances, and clear unlocked auto-noise tags when a real user prompt arrives.
+
 ## [v0.1.6] - 2026-12-25
 
 - Unify non-external session filtering across all 6 engines (`codex`, `agy`, `claude`, `pi`, `deepseek`, `gemini`) via `importer.IsNonExternalSession` with `(adapter, path, size, mtime)` memoization: skip Antigravity (`agy`) system-only subagent transcripts (fail-open on truncated preamble scans), Claude Code `/subagents/`, flat-uploaded `agent-*.jsonl`, and `isSidechain: true` sidechains, as well as Axon-originated sessions detected strictly on the first decoded user turn (`core.HandoffHeading`, OneMemory index, or preset header) so reviewing Axon source code never triggers false positives.

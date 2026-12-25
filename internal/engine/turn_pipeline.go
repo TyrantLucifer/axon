@@ -285,7 +285,23 @@ func (m *Manager) dispatchPromptNow(ctx context.Context, sessionID, surfaceName,
 	slot.activeBatchID = ""
 	slot.mu.Unlock()
 
+	// Refresh user-editable metadata (e.g. concurrent manual category lock or rename during
+	// worker startup) before persisting running status and clearing unlocked auto-noise tags.
+	if latest, gErr := m.store.GetSession(ctx, sessionID); gErr == nil {
+		sess.Category = latest.Category
+		sess.CategoryLocked = latest.CategoryLocked
+		sess.Tags = latest.Tags
+		sess.Title = latest.Title
+		sess.TitleLocked = latest.TitleLocked
+		sess.Pinned = latest.Pinned
+		sess.ProjectID = latest.ProjectID
+		sess.ProjectLocked = latest.ProjectLocked
+	}
 	sess.Status = core.SessionRunning
+	if !sess.CategoryLocked && sess.Category == core.SessionCategoryNoise {
+		sess.Category = ""
+		sess.Tags = nil
+	}
 	titleSeed := text
 	if titleSeed == "" && len(attachments) > 0 {
 		titleSeed = "附件：" + attachments[0].Name

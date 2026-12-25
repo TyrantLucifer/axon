@@ -630,13 +630,22 @@ func (m *Manager) SyncCloudExternalSessions(ctx context.Context, force bool) (co
 
 	// Also sweep any existing unlocked sessions without a category (e.g., adopted before auto-tagging existed)
 	// and queue them for background AI tagging so ALL sessions get classified automatically.
+	// Skip actively running turns and freshly created empty interactive drafts so brand-new sessions
+	// are never prematurely classified as noise while the user is still typing.
 	if m.GetUtilityConfig().EffectiveAutoClassifyAdopted() && ctx.Err() == nil && !m.closed.Load() {
 		if allSessions, lErr := m.store.ListSessions(ctx, 0); lErr == nil {
+			msgCounts, idxErr := m.store.IndexedSessionCounts(ctx)
+			indexOK := idxErr == nil
+			now := time.Now().UTC()
 			for _, s := range allSessions {
-				if s.IsSuper || s.CategoryLocked || s.Status == core.SessionArchived {
+				if s.IsSuper || s.CategoryLocked || s.Status == core.SessionArchived || s.Status == core.SessionRunning || m.isSessionSlotRunning(s.ID) {
 					continue
 				}
 				if s.Category == "" {
+					effCnt := m.resolveEffectiveMessageCount(s, msgCounts, indexOK)
+					if isUnstartedInteractiveDraft(s, effCnt, "", now) {
+						continue
+					}
 					m.EnqueueSessionEnrich(s.ID)
 					res.EnqueuedAI++
 				}
@@ -863,15 +872,11 @@ func (m *Manager) applyStage1RulesAndProject(ctx context.Context, sess core.Sess
 				m.ingestMu.Lock()
 				m.ingestStatus.RuleClassifiedTotal++
 				m.ingestMu.Unlock()
-				if ruleCat == core.SessionCategoryNoise && cfg.EffectiveAutoArchiveNoise() {
-					// Delay auto-archiving only for very fresh active external sessions (<= 10m old)
-					// so an in-progress CLI session caught mid-turn isn't archived before its reply arrives.
-					if sess.UpdatedAt.IsZero() || now.Sub(sess.UpdatedAt) > 10*time.Minute {
-						if archived, aErr := m.store.UpdateSessionArchiveNoiseAuto(ctx, sess.ID); aErr == nil && archived {
-							m.ingestMu.Lock()
-							m.ingestStatus.NoiseArchivedTotal++
-							m.ingestMu.Unlock()
-						}
+				if ruleCat == core.SessionCategoryNoise && cfg.EffectiveAutoArchiveNoise() && canAutoArchiveNoiseSession(sess, now) {
+					if archived, aErr := m.store.UpdateSessionArchiveNoiseAuto(ctx, sess.ID); aErr == nil && archived {
+						m.ingestMu.Lock()
+						m.ingestStatus.NoiseArchivedTotal++
+						m.ingestMu.Unlock()
 					}
 				}
 			}
@@ -972,7 +977,7 @@ func (m *Manager) processIngestEnrichBatch(ctx context.Context, sessionIDs []str
 
 	for _, id := range sessionIDs {
 		s, gErr := m.store.GetSession(ctx, id)
-		if gErr != nil || s.IsSuper {
+		if gErr != nil || s.IsSuper || s.Status == core.SessionArchived || s.Status == core.SessionRunning || m.isSessionSlotRunning(s.ID) {
 			continue
 		}
 		if hit, ok := sumMap[id]; ok {
@@ -981,6 +986,9 @@ func (m *Manager) processIngestEnrichBatch(ctx context.Context, sessionIDs []str
 		effCnt := m.resolveEffectiveMessageCount(s, msgCounts, indexOK)
 		if effCnt > 0 {
 			s.MessageCount = effCnt
+		}
+		if isUnstartedInteractiveDraft(s, effCnt, firstMsgs[id], now) {
+			continue
 		}
 
 		needsCat := !s.CategoryLocked && s.Category == ""
@@ -1013,12 +1021,15 @@ func (m *Manager) processIngestEnrichBatch(ctx context.Context, sessionIDs []str
 				m.ingestMu.Lock()
 				m.ingestStatus.RuleClassifiedTotal++
 				m.ingestMu.Unlock()
-				if ruleCat == core.SessionCategoryNoise && cfg.EffectiveAutoArchiveNoise() {
+				if ruleCat == core.SessionCategoryNoise && cfg.EffectiveAutoArchiveNoise() && canAutoArchiveNoiseSession(s, now) {
 					if archived, aErr := m.store.UpdateSessionArchiveNoiseAuto(ctx, s.ID); aErr == nil && archived {
 						m.ingestMu.Lock()
 						m.ingestStatus.NoiseArchivedTotal++
 						m.ingestMu.Unlock()
 					}
+					continue
+				}
+				if ruleCat == core.SessionCategoryNoise {
 					continue
 				}
 			}
@@ -1046,7 +1057,7 @@ func (m *Manager) processIngestEnrichBatch(ctx context.Context, sessionIDs []str
 						m.ingestMu.Lock()
 						m.ingestStatus.RuleClassifiedTotal++
 						m.ingestMu.Unlock()
-						if cat == core.SessionCategoryNoise && cfg.EffectiveAutoArchiveNoise() {
+						if cat == core.SessionCategoryNoise && cfg.EffectiveAutoArchiveNoise() && canAutoArchiveNoiseSession(s, now) {
 							if archived, aErr := m.store.UpdateSessionArchiveNoiseAuto(ctx, s.ID); aErr == nil && archived {
 								m.ingestMu.Lock()
 								m.ingestStatus.NoiseArchivedTotal++
@@ -1056,6 +1067,11 @@ func (m *Manager) processIngestEnrichBatch(ctx context.Context, sessionIDs []str
 					}
 				}
 			}
+			continue
+		}
+
+		// Never send an empty 0-message session with no content evidence to the LLM.
+		if effCnt == 0 && strings.TrimSpace(s.Summary) == "" && s.SummaryTurnCount == 0 && strings.TrimSpace(firstMsgs[id]) == "" {
 			continue
 		}
 
@@ -1121,10 +1137,19 @@ func (m *Manager) processIngestEnrichBatch(ctx context.Context, sessionIDs []str
 	newlyAddedTags := 0
 	for _, entry := range aiQueue {
 		s := entry.sess
+		// Re-check latest persisted state after the LLM round-trip so a stale classification
+		// never overwrites or archives a session that became active while the LLM was running.
+		latest, lErr := m.store.GetSession(ctx, s.ID)
+		if lErr != nil || latest.IsSuper || latest.Status == core.SessionRunning || latest.Status == core.SessionArchived || m.isSessionSlotRunning(s.ID) {
+			continue
+		}
+		if !s.UpdatedAt.IsZero() && !latest.UpdatedAt.Equal(s.UpdatedAt) {
+			continue
+		}
 		item, hasAI := parsedMap[s.ID]
 
-		effectiveCat := s.Category
-		if entry.needsCat {
+		effectiveCat := latest.Category
+		if entry.needsCat && !latest.CategoryLocked {
 			var (
 				cat    core.SessionCategory
 				tags   []string
@@ -1164,8 +1189,8 @@ func (m *Manager) processIngestEnrichBatch(ctx context.Context, sessionIDs []str
 			}
 		}
 
-		// Auto-archive noise sessions (user decision #2: A).
-		if effectiveCat == core.SessionCategoryNoise && cfg.EffectiveAutoArchiveNoise() {
+		// Auto-archive noise sessions (user decision #2: A), respecting the freshness grace window.
+		if effectiveCat == core.SessionCategoryNoise && cfg.EffectiveAutoArchiveNoise() && canAutoArchiveNoiseSession(latest, time.Now().UTC()) {
 			if archived, aErr := m.store.UpdateSessionArchiveNoiseAuto(ctx, s.ID); aErr == nil && archived {
 				m.ingestMu.Lock()
 				m.ingestStatus.NoiseArchivedTotal++

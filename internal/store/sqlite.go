@@ -753,12 +753,12 @@ func (s *Store) UpdateSessionTitleAuto(ctx context.Context, sessionID, title str
 	return n > 0, nil
 }
 
-// UpdateSessionArchiveNoiseAuto archives a noise session ONLY when it is not super, not pinned,
-// not running, and not category-locked by the user, preserving updated_at.
+// UpdateSessionArchiveNoiseAuto archives a noise session ONLY when it is still classified as noise,
+// not super, not pinned, not running, and not category-locked by the user, preserving updated_at.
 func (s *Store) UpdateSessionArchiveNoiseAuto(ctx context.Context, sessionID string) (bool, error) {
 	res, err := s.db.ExecContext(ctx,
-		`UPDATE sessions SET status = ? WHERE id = ? AND is_super = 0 AND pinned = 0 AND category_locked = 0 AND status != ? AND status != ?`,
-		string(core.SessionArchived), sessionID, string(core.SessionRunning), string(core.SessionArchived),
+		`UPDATE sessions SET status = ? WHERE id = ? AND is_super = 0 AND pinned = 0 AND category_locked = 0 AND category = ? AND status != ? AND status != ?`,
+		string(core.SessionArchived), sessionID, string(core.SessionCategoryNoise), string(core.SessionRunning), string(core.SessionArchived),
 	)
 	if err != nil {
 		return false, fmt.Errorf("auto-archive noise session %q: %w", sessionID, err)

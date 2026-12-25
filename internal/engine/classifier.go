@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -84,6 +85,108 @@ var (
 	}
 )
 
+const (
+	freshDraftGracePeriod   = 15 * time.Minute
+	noiseAutoArchiveGrace   = 10 * time.Minute
+	smallEventLogInspectCap = 4096
+)
+
+func sessionIdleAge(sess core.Session, now time.Time) time.Duration {
+	if now.IsZero() {
+		return 0
+	}
+	ref := sess.UpdatedAt
+	if ref.IsZero() {
+		ref = sess.CreatedAt
+	}
+	if ref.IsZero() || !now.After(ref) {
+		return 0
+	}
+	return now.Sub(ref)
+}
+
+func isDefaultUntitledSession(sess core.Session) bool {
+	title := strings.TrimSpace(sess.Title)
+	return title == "" || title == sess.ID || title == "新对话" || title == "未命名会话"
+}
+
+func isTrivialProbeTitle(title string) bool {
+	lowerTitle := strings.ToLower(strings.TrimSpace(title))
+	cleanProbe := strings.TrimRight(lowerTitle, "?!？！。.~ ")
+	return trivialNoiseTitles[lowerTitle] || trivialNoiseTitles[cleanProbe] ||
+		strings.HasPrefix(cleanProbe, "你是什么模型") ||
+		strings.HasPrefix(cleanProbe, "你是哪个模型") ||
+		strings.HasPrefix(cleanProbe, "你是谁") ||
+		strings.HasPrefix(cleanProbe, "what model")
+}
+
+// isUnstartedInteractiveDraft reports whether sess is a freshly created native interactive
+// session with zero conversation messages (e.g., user just clicked "New Session" and is still
+// composing their first message). Background sweeps and AI batch classifiers must skip it.
+func isUnstartedInteractiveDraft(sess core.Session, msgCount int, firstUserMsg string, now time.Time) bool {
+	if sess.IsSuper || sess.ParentSessionID != "" || strings.TrimSpace(sess.ExternalKey) != "" {
+		return false
+	}
+	if msgCount != 0 {
+		return false
+	}
+	if strings.TrimSpace(sess.Summary) != "" || sess.SummaryTurnCount > 0 || strings.TrimSpace(firstUserMsg) != "" {
+		return false
+	}
+	if sessionIdleAge(sess, now) > freshDraftGracePeriod {
+		return false
+	}
+	if !isDefaultUntitledSession(sess) && isTrivialProbeTitle(sess.Title) {
+		return false
+	}
+	return true
+}
+
+// canAutoArchiveNoiseSession enforces a uniform safety gate across Stage 1, Stage 2 AI, and
+// batch classification so recently active/created sessions are never prematurely archived.
+func canAutoArchiveNoiseSession(sess core.Session, now time.Time) bool {
+	if sess.IsSuper || sess.Pinned || sess.CategoryLocked || sess.Status == core.SessionRunning || sess.Status == core.SessionArchived {
+		return false
+	}
+	if !sess.UpdatedAt.IsZero() || !sess.CreatedAt.IsZero() {
+		if sessionIdleAge(sess, now) <= noiseAutoArchiveGrace {
+			return false
+		}
+	}
+	return true
+}
+
+func eventLogHasConversationEvent(path string, size int64) bool {
+	if size <= 0 {
+		return false
+	}
+	if size > smallEventLogInspectCap {
+		return true
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		// Conservative fallback: never treat an unreadable log as empty.
+		return true
+	}
+	for _, line := range bytes.Split(data, []byte("\n")) {
+		line = bytes.TrimSpace(line)
+		if len(line) == 0 {
+			continue
+		}
+		var hdr struct {
+			Type core.EventType `json:"type"`
+		}
+		if json.Unmarshal(line, &hdr) != nil {
+			continue
+		}
+		switch hdr.Type {
+		case core.EventUserMessage, core.EventWorkerDelta, core.EventWorkerToolCall:
+			return true
+		}
+	}
+	return false
+}
+
 // resolveEffectiveMessageCount returns the known message count for a session, or -1 if unindexed/unknown
 // (so unindexed sessions beyond timeline backfill limits are NEVER falsely marked as empty noise).
 func (m *Manager) resolveEffectiveMessageCount(sess core.Session, indexedCounts map[string]int, indexOK bool) int {
@@ -97,8 +200,11 @@ func (m *Manager) resolveEffectiveMessageCount(sess core.Session, indexedCounts 
 		return -1
 	}
 	if m.dataDir != "" {
-		if fi, err := os.Stat(filepath.Join(m.sessionDir(sess.ID), "events.jsonl")); err == nil && fi.Size() > 0 {
-			return -1
+		evPath := filepath.Join(m.sessionDir(sess.ID), "events.jsonl")
+		if fi, err := os.Stat(evPath); err == nil && fi.Size() > 0 {
+			if eventLogHasConversationEvent(evPath, fi.Size()) {
+				return -1
+			}
 		}
 	}
 	return 0
@@ -147,30 +253,25 @@ func ClassifySessionByRules(sess core.Session, msgCount int, firstUserMsg string
 
 	// 2. Clear low-value / noise sessions.
 	isExternal := strings.TrimSpace(sess.ExternalKey) != ""
-	age := time.Duration(0)
-	if !sess.UpdatedAt.IsZero() && !now.IsZero() && now.After(sess.UpdatedAt) {
-		age = now.Sub(sess.UpdatedAt)
+	age := sessionIdleAge(sess, now)
+
+	// Brand-new native interactive session with no conversation messages yet: leave unclassified.
+	if isUnstartedInteractiveDraft(sess, msgCount, firstMsg, now) {
+		return "", tags, false
 	}
 
 	// Verified empty sessions only (msgCount == 0 AND no summary/turn evidence; never trigger on msgCount == -1).
 	if msgCount == 0 && !hasKnownContent {
-		if isExternal || age > 10*time.Minute || strings.HasPrefix(lowerTitle, "codex 会话 rollout-") {
+		if isExternal || age > freshDraftGracePeriod || strings.HasPrefix(lowerTitle, "codex 会话 rollout-") {
 			return core.SessionCategoryNoise, nil, true
 		}
-		// Brand-new interactive session with no messages yet.
 		if !includeHeuristics {
 			return "", tags, false
 		}
 	}
 
 	// Trivial greetings / model probes / ping tests.
-	cleanProbe := strings.TrimRight(lowerTitle, "?!？！。.~ ")
-	isProbeTitle := trivialNoiseTitles[lowerTitle] || trivialNoiseTitles[cleanProbe] ||
-		strings.HasPrefix(cleanProbe, "你是什么模型") ||
-		strings.HasPrefix(cleanProbe, "你是哪个模型") ||
-		strings.HasPrefix(cleanProbe, "你是谁") ||
-		strings.HasPrefix(cleanProbe, "what model")
-	if isProbeTitle && ((msgCount >= 0 && msgCount <= 2) || (msgCount < 0 && sess.SummaryTurnCount <= 1)) {
+	if isTrivialProbeTitle(title) && ((msgCount >= 0 && msgCount <= 2) || (msgCount < 0 && sess.SummaryTurnCount <= 1)) {
 		return core.SessionCategoryNoise, nil, true
 	}
 
@@ -634,12 +735,16 @@ func (m *Manager) StartBatchClassifyWithOptions(ctx context.Context, opts core.B
 
 	var candidates []core.Session
 	for _, s := range sessions {
-		if s.IsSuper {
+		if s.IsSuper || s.Status == core.SessionRunning || m.isSessionSlotRunning(s.ID) {
 			continue
 		}
 		needsCat := !s.CategoryLocked && (force || s.Category == "")
 		needsProj := autoAssignProject && len(projects) > 0 && s.ProjectID == "" && !s.ProjectLocked
 		if !needsCat && !needsProj {
+			continue
+		}
+		effCnt := m.resolveEffectiveMessageCount(s, msgCounts, indexOK)
+		if isUnstartedInteractiveDraft(s, effCnt, "", now) {
 			continue
 		}
 		candidates = append(candidates, s)
@@ -1077,7 +1182,7 @@ func (m *Manager) runBatchClassifyAI(
 				} else if updated {
 					didAny = true
 					catApplied = true
-					if ruleCat == core.SessionCategoryNoise && autoArchiveNoise {
+					if ruleCat == core.SessionCategoryNoise && autoArchiveNoise && canAutoArchiveNoiseSession(s, now) {
 						_, _ = m.store.UpdateSessionArchiveNoiseAuto(context.Background(), s.ID)
 					}
 				}
@@ -1132,7 +1237,7 @@ func (m *Manager) runBatchClassifyAI(
 						didAny = true
 						catApplied = true
 						appliedCat = cat
-						if cat == core.SessionCategoryNoise && autoArchiveNoise {
+						if cat == core.SessionCategoryNoise && autoArchiveNoise && canAutoArchiveNoiseSession(s, now) {
 							_, _ = m.store.UpdateSessionArchiveNoiseAuto(context.Background(), s.ID)
 						}
 					}
@@ -1160,6 +1265,14 @@ func (m *Manager) runBatchClassifyAI(
 					m.batchClassify.ProjectAssigned++
 				}
 			}
+			m.sumMu.Unlock()
+			continue
+		}
+
+		if effectiveCounts[s.ID] == 0 && strings.TrimSpace(s.Summary) == "" && s.SummaryTurnCount == 0 && strings.TrimSpace(firstMsgs[s.ID]) == "" {
+			m.sumMu.Lock()
+			m.batchClassify.Done++
+			m.batchClassify.Skipped++
 			m.sumMu.Unlock()
 			continue
 		}
@@ -1225,6 +1338,16 @@ func (m *Manager) runBatchClassifyAI(
 
 		for _, entry := range chunk {
 			s := entry.sess
+			// Guard against mid-flight activity: if the session started running, was archived,
+			// or received new activity while the LLM batch was running, skip stale writes.
+			latest, lErr := m.store.GetSession(context.Background(), s.ID)
+			if lErr != nil || latest.IsSuper || latest.Status == core.SessionRunning || latest.Status == core.SessionArchived || m.isSessionSlotRunning(s.ID) || (!s.UpdatedAt.IsZero() && !latest.UpdatedAt.Equal(s.UpdatedAt)) {
+				m.sumMu.Lock()
+				m.batchClassify.Done++
+				m.batchClassify.Skipped++
+				m.sumMu.Unlock()
+				continue
+			}
 			var (
 				cat         core.SessionCategory
 				tags        []string
@@ -1234,7 +1357,7 @@ func (m *Manager) runBatchClassifyAI(
 				writeErr    error
 			)
 			item, hasAI := parsedMap[s.ID]
-			if entry.needsCat {
+			if entry.needsCat && !latest.CategoryLocked {
 				if hasAI {
 					cat = core.NormalizeSessionCategory(item.Category)
 					tags = core.NormalizeSessionTags(item.Tags)
@@ -1261,9 +1384,9 @@ func (m *Manager) runBatchClassifyAI(
 			// Auto-archive noise sessions when configured.
 			effectiveCat := cat
 			if effectiveCat == "" {
-				effectiveCat = s.Category
+				effectiveCat = latest.Category
 			}
-			if effectiveCat == core.SessionCategoryNoise && autoArchiveNoise {
+			if effectiveCat == core.SessionCategoryNoise && autoArchiveNoise && canAutoArchiveNoiseSession(latest, time.Now().UTC()) {
 				_, _ = m.store.UpdateSessionArchiveNoiseAuto(context.Background(), s.ID)
 			}
 			// Polish weak titles/summaries returned by the same batch LLM call.

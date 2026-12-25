@@ -480,6 +480,7 @@ func (m *Manager) adoptExternalSessionInternal(ctx context.Context, adapterName,
 			grew := len(combined) > len(prevEvents)
 			if grew && !existing.CategoryLocked && existing.Category == core.SessionCategoryNoise {
 				existing.Category = ""
+				existing.Tags = nil
 				if existing.Status == core.SessionArchived {
 					existing.Status = core.SessionIdle
 				}
