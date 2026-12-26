@@ -2,6 +2,13 @@
 
 All notable changes to **Axon** are documented in this file.
 
+## [v0.1.11] - 2026-12-26
+
+- Harden Feishu `/a` auto-dispatch privacy flags, shareable conclusion cards, and rich-text formatting:
+  - Add fail-closed unknown leading flag protection (`--privte`, single-dash typos like `-private`) that automatically downgrades to `private` mode with a Workspace warning, add `-p` alias for `--private`, prevent later `--reply`/`--thread` flags from overriding `private`, disable `WithPromptPublicGroup` on private rounds, and avoid duplicate Workspace kickoff cards or silent reply drops on multi-round `--private` continuations.
+  - Add `-t`/`--text` and `-c`/`--card` reply format flags, emit a privacy-redacted, button-free shareable conclusion card (`Axon · 结论卡片`) at the end of `/a` Workspace turns, and upgrade `PrepareFeishuReplyText` with improved Markdown-to-Feishu formatting and paragraph-aware multi-chunk splitting (`SplitFeishuTextChunks`).
+  - Fix `GetMessageByID` so Card 2.0 (`msg_type == "interactive"`) messages with empty plain-text decode are no longer misclassified as empty or recalled messages.
+
 ## [v0.1.10] - 2026-12-26
 
 - Harden ACP unhydrated model-catalog recovery under flaky proxy/network conditions:

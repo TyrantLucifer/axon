@@ -789,6 +789,8 @@ func (s *Surface) RegisterAutoReplyTarget(ctx context.Context, rec core.AutoDisp
 		ReplyAsUser:     rec.ReplyAsUser,
 		ReplyIdentity:   rec.ReplyIdentity,
 		ReplyMode:       rec.ReplyMode,
+		ReplyFormat:     rec.ReplyFormat,
+		WarningNote:     rec.WarningNote,
 		Trigger:         rec.Trigger,
 	})
 	s.mu.Unlock()

@@ -59,6 +59,8 @@ type AutoDispatchRecord struct {
 	ReplyAsUser   bool      `json:"reply_as_user,omitempty"`
 	ReplyIdentity string    `json:"reply_identity,omitempty"` // "" | "auto" | "user" | "bot"
 	ReplyMode     string    `json:"reply_mode,omitempty"`     // "" | "private" | "thread_auto" | "thread_confirm"
+	ReplyFormat   string    `json:"reply_format,omitempty"`   // "" | "text" | "card"
+	WarningNote   string    `json:"warning_note,omitempty"`
 	CreatedAt     time.Time `json:"created_at"`
 }
 

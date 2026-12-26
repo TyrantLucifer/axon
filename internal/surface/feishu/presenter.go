@@ -147,6 +147,8 @@ func (s *Surface) NotifyAutoDispatch(ctx context.Context, rec core.AutoDispatchR
 				ReplyAsUser:        rec.ReplyAsUser,
 				ReplyIdentity:      rec.ReplyIdentity,
 				ReplyMode:          rec.ReplyMode,
+				ReplyFormat:        rec.ReplyFormat,
+				WarningNote:        rec.WarningNote,
 				Trigger:            rec.Trigger,
 			})
 			s.mu.Unlock()
@@ -597,7 +599,7 @@ func (s *Surface) forwardBusEvents(ctx context.Context, ch <-chan core.Canonical
 							s.inFlightOps.Add(1)
 							go func(tgt autoReplyTarget, text string) {
 								defer s.inFlightOps.Add(-1)
-								if _, rErr := s.replyToSourceThread(ctx, tgt, text, im, hasInteractive); rErr != nil {
+								if _, rErr := s.replyToSourceThread(ctx, tgt, text, im, hasInteractive, "", tgt.WorkspaceChatID); rErr != nil {
 									log.Printf("warning: feishu source thread reply (decision) failed: %v", rErr)
 								}
 							}(carried, verdict)
@@ -858,6 +860,9 @@ func (s *Surface) ensureLiveTurn(ctx context.Context, sessionID, requestID strin
 		HasRepo:         sessionHasRepo(sess),
 		AutoTarget:      autoTgt,
 	}
+	if autoTgt != nil && strings.TrimSpace(autoTgt.WarningNote) != "" {
+		newTurn.NoticeText = strings.TrimSpace(autoTgt.WarningNote)
+	}
 	if pCard != nil && pCard.CardMsgID != "" {
 		newTurn.CardMsgID = pCard.CardMsgID
 		newTurn.ChatID = pCard.ChatID
@@ -948,6 +953,10 @@ func (s *Surface) ensureLiveTurn(ctx context.Context, sessionID, requestID strin
 	}
 	if !newTurn.PublicMode && targetMsg != "" && s.isThreadPublicKeys(targetMsg, threadID) {
 		newTurn.PublicMode = true
+	}
+	if autoTgt != nil && !autoTgt.ReplyAsUser && newTurn.PublicMode {
+		targetMsg = ""
+		newTurn.PublicMode = false
 	}
 	if targetMsg == "" {
 		// Fallback for /axon or auto-alert turns where no kickoff card was bound:
@@ -1238,6 +1247,8 @@ func (s *Surface) handleInteractiveTurnEvent(
 			finalAnswer := strings.TrimSpace(turn.AnswerBuf.String())
 			if alreadyMirrored && turn.MirrorCardMsgID != "" {
 				turn.NoticeText = "✅ 已在原消息话题下实时更新卡片"
+			} else if autoTgt != nil && !autoTgt.ReplyAsUser && strings.TrimSpace(autoTgt.WarningNote) != "" {
+				turn.NoticeText = strings.TrimSpace(autoTgt.WarningNote)
 			}
 			s.mu.Unlock()
 			if !alreadyMirrored && autoTgt != nil && autoTgt.ReplyAsUser && autoTgt.SourceMessageID != "" && !spawnedBatch && finalAnswer != "" {
@@ -1245,11 +1256,49 @@ func (s *Surface) handleInteractiveTurnEvent(
 				delete(s.activeTurns, ev.SessionID)
 				turnRef := turn
 				msgID := turn.CardMsgID
+				wsChatID := strings.TrimSpace(turn.ChatID)
+				if wsChatID == "" {
+					wsChatID = strings.TrimSpace(autoTgt.WorkspaceChatID)
+				}
+				wsReplyRoot := strings.TrimSpace(turn.ReplyToMsgID)
+				if wsReplyRoot == "" {
+					wsReplyRoot = strings.TrimSpace(autoTgt.WorkspaceCardMsgID)
+				}
+				if wsReplyRoot == "" {
+					wsReplyRoot = msgID
+				}
+				wsInTopic := turn.InTopic || wsChatID != ""
+				var shareCard map[string]any
+				wantFormat := strings.ToLower(strings.TrimSpace(autoTgt.ReplyFormat))
+				isConfirm := strings.EqualFold(strings.TrimSpace(autoTgt.ReplyMode), "thread_confirm")
+				if im != nil && !isConfirm && wantFormat != "text" && strings.ToLower(strings.TrimSpace(autoTgt.ReplyIdentity)) != "bot" {
+					shareCard = buildShareableConclusionCard(turn, finalAnswer)
+				}
 				s.mu.Unlock()
 				s.inFlightOps.Add(1)
-				go func(tgt autoReplyTarget, ans string, tRef *liveTurnState, cardID, sid string) {
+				go func(tgt autoReplyTarget, ans string, tRef *liveTurnState, cardID, sid, wChatID, wRoot string, wInTopic bool, prebuiltShareCard map[string]any) {
 					defer s.inFlightOps.Add(-1)
-					res, rErr := s.replyToSourceThread(ctx, tgt, ans, im, true)
+					cleanCardMsgID := ""
+					if im != nil && prebuiltShareCard != nil {
+						if wRoot != "" {
+							if cid, cErr := im.ReplyCard(ctx, "bot", wRoot, prebuiltShareCard, wInTopic); cErr == nil && cid != "" {
+								cleanCardMsgID = cid
+							}
+						}
+						if cleanCardMsgID == "" {
+							recType, recID := s.pickNotificationTarget(ctx, "", "")
+							if recID != "" {
+								if cid, cErr := im.SendCard(ctx, "bot", recType, recID, prebuiltShareCard); cErr == nil && cid != "" {
+									cleanCardMsgID = cid
+									if recType == "chat_id" && wChatID == "" {
+										wChatID = recID
+									}
+								}
+							}
+						}
+					}
+
+					res, rErr := s.replyToSourceThread(ctx, tgt, ans, im, true, cleanCardMsgID, wChatID)
 					s.mu.Lock()
 					if rErr != nil {
 						log.Printf("warning: feishu source thread reply failed (msg=%s): %v", tgt.SourceMessageID, rErr)
@@ -1260,6 +1309,8 @@ func (s *Surface) handleInteractiveTurnEvent(
 						tRef.NoticeText = fmt.Sprintf("⚠️ 未能在原群话题下回复（%s）", truncateStr(reason, 180))
 					} else if res.Status == "pending_approval" {
 						tRef.NoticeText = fmt.Sprintf("📝 已生成原话题个人身份回复确认卡（`%s`），请在私聊点击确认发送", res.ApprovalID)
+					} else if res.Reason == "card_forwarded" {
+						tRef.NoticeText = "✅ 已将纯净结论卡转发至原消息话题下"
 					} else if res.Identity == "user" {
 						tRef.NoticeText = "✅ 已以你的个人身份回复至原消息话题下"
 					} else {
@@ -1278,7 +1329,7 @@ func (s *Surface) handleInteractiveTurnEvent(
 						logLabel:  "PatchCard",
 					})
 					s.onInteractiveTurnFinished(ctx, tRef, im, im != nil)
-				}(*autoTgt, finalAnswer, turnRef, msgID, ev.SessionID)
+				}(*autoTgt, finalAnswer, turnRef, msgID, ev.SessionID, wsChatID, wsReplyRoot, wsInTopic, shareCard)
 			} else {
 				patchCardIfNeeded(ev.SessionID, true)
 				s.onInteractiveTurnFinished(ctx, turn, im, im != nil)

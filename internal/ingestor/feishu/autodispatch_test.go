@@ -286,4 +286,36 @@ func TestNeedsWideContextAndSlashAUnifiedCommand(t *testing.T) {
 	if !ok || cmdBot.ReplyIdentity != "bot" || cmdBot.Task != "发一张卡片" {
 		t.Fatalf("expected --as-bot parsed, got ok=%v cmd=%+v", ok, cmdBot)
 	}
+	cmdShortPriv, ok := ParseSelfCommand("/a -p 那你看看怎么修？", nil, nil)
+	if !ok || cmdShortPriv.ReplyOverride != "private" || cmdShortPriv.ReplyIdentity != "" || cmdShortPriv.Task != "那你看看怎么修？" || cmdShortPriv.UnknownFlag != "" {
+		t.Fatalf("expected -p to route privately, got ok=%v cmd=%+v", ok, cmdShortPriv)
+	}
+	cmdTypo, ok := ParseSelfCommand("/a --privte 那你看看怎么修？", nil, nil)
+	if !ok || cmdTypo.ReplyOverride != "private" || cmdTypo.ReplyIdentity != "" || cmdTypo.UnknownFlag != "--privte" || cmdTypo.Task != "那你看看怎么修？" {
+		t.Fatalf("expected unknown flag --privte to fail-closed to private, got ok=%v cmd=%+v", ok, cmdTypo)
+	}
+	cmdText, ok := ParseSelfCommand("/a -t 用大白话回一下", nil, nil)
+	if !ok || cmdText.ReplyOverride != "thread" || cmdText.ReplyIdentity != "user" || cmdText.ReplyFormat != "text" || cmdText.Task != "用大白话回一下" {
+		t.Fatalf("expected -t to set ReplyFormat=text, got ok=%v cmd=%+v", ok, cmdText)
+	}
+	cmdCard, ok := ParseSelfCommand("/a --card 总结一下", nil, nil)
+	if !ok || cmdCard.ReplyOverride != "thread" || cmdCard.ReplyFormat != "card" || cmdCard.Task != "总结一下" {
+		t.Fatalf("expected --card to set ReplyFormat=card, got ok=%v cmd=%+v", ok, cmdCard)
+	}
+	cmdDelim, ok := ParseSelfCommand("/a -- --foo 是什么参数", nil, nil)
+	if !ok || cmdDelim.ReplyOverride != "thread" || cmdDelim.UnknownFlag != "" || cmdDelim.Task != "--foo 是什么参数" {
+		t.Fatalf("expected -- delimiter to preserve literal flag text, got ok=%v cmd=%+v", ok, cmdDelim)
+	}
+	cmdBullet, ok := ParseSelfCommand("/a -10 这个报错啥意思", nil, nil)
+	if !ok || cmdBullet.ReplyOverride != "thread" || cmdBullet.UnknownFlag != "" || cmdBullet.Task != "-10 这个报错啥意思" {
+		t.Fatalf("expected -10 not to be treated as unknown flag, got ok=%v cmd=%+v", ok, cmdBullet)
+	}
+	cmdSingleDashTypo, ok := ParseSelfCommand("/a -private 查一下内部日志", nil, nil)
+	if !ok || cmdSingleDashTypo.ReplyOverride != "private" || cmdSingleDashTypo.UnknownFlag != "-private" {
+		t.Fatalf("expected -private to fail-closed to private, got ok=%v cmd=%+v", ok, cmdSingleDashTypo)
+	}
+	cmdTypoWithReply, ok := ParseSelfCommand("/a --privte --reply 不要发群", nil, nil)
+	if !ok || cmdTypoWithReply.ReplyOverride != "private" || cmdTypoWithReply.UnknownFlag != "--privte" {
+		t.Fatalf("expected --privte --reply to stay fail-closed private, got ok=%v cmd=%+v", ok, cmdTypoWithReply)
+	}
 }

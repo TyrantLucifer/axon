@@ -458,7 +458,7 @@ func trimSnippet(s string, maxRunes int) string {
 	return string(r[:maxRunes]) + "..."
 }
 
-func buildUnifiedGroupPrompt(chatID, chatName, triggerLabel, task string, bundle feishuContextBundle, isSuperTarget, isFollowup bool) string {
+func buildUnifiedGroupPrompt(chatID, chatName, triggerLabel, task string, bundle feishuContextBundle, isSuperTarget, isFollowup, isPrivateReply bool) string {
 	var b strings.Builder
 	if isFollowup {
 		fmt.Fprintf(&b, "【来源：飞书群「%s」（chat_id: `%s`）· 话题内续聊追问】\n", chatName, chatID)
@@ -515,6 +515,8 @@ func buildUnifiedGroupPrompt(chatID, chatName, triggerLabel, task string, bundle
 			"- 若为讨论总结、点评或问答，请紧扣当前话题内容（及附带的图片/引用记录）给出精准简明结论；\n" +
 			"- 若涉及排查故障、审查 MR、改代码或深入调研，可调用 `axon super spawn` 派后台专家并发执行，并汇总汇报与决策卡；\n" +
 			"- 严禁调用外部工具往原飞书群另发消息，当前通道会自动将你的回复渲染至卡片。")
+	} else if isPrivateReply {
+		b.WriteString("\n请紧扣上方当前话题内容（如有附带图片请务必仔细查看图片内容）直接、精准地完成我的需求；本轮为私密模式（--private），回复仅私密展示在个人 Workspace/私聊中，严禁调用外部工具往原飞书群或私聊发送消息。")
 	} else {
 		b.WriteString("\n请紧扣上方当前话题内容（如有附带图片请务必仔细查看图片内容）直接、精准地完成我的需求；严禁调用外部工具往原飞书群另发消息，当前通道会自动将你的回复实时渲染至原话题卡片。")
 	}

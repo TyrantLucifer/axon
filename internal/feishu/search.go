@@ -211,7 +211,8 @@ func (c *Client) GetMessageByID(ctx context.Context, identity, messageID string)
 			}
 			atts := extractMessageAttachments(it.MsgType, it.Body.Content)
 			text, mentionedIDs := decodeMessageItem(it)
-			if (text == "" && len(atts) == 0) || isRecalledPlaceholder(text) {
+			isCard := strings.EqualFold(strings.TrimSpace(it.MsgType), "interactive")
+			if (!isCard && text == "" && len(atts) == 0) || isRecalledPlaceholder(text) {
 				return ChatMessage{}, errors.New("empty or recalled message")
 			}
 			if text == "" && len(atts) > 0 {

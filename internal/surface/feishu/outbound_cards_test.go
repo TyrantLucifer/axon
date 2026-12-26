@@ -2,6 +2,8 @@ package feishu
 
 import (
 	"context"
+	"encoding/json"
+	"strings"
 	"testing"
 	"time"
 
@@ -123,15 +125,35 @@ func TestSurfaceSourceThreadReplierRoutingAndNoBlacklistBypass(t *testing.T) {
 		Trigger:         "/axon!",
 		ReplyAsUser:     true,
 		ReplyMode:       "thread_auto",
-	}, "第一行\n第二行", nil, false)
+	}, "第一行\n第二行", nil, false, "om_clean_card_1", "oc_ws_1")
 	if err != nil || res.Status != "sent" || res.Identity != "user" {
 		t.Fatalf("expected sent via SourceThreadReplier, got res=%+v err=%v", res, err)
 	}
-	if len(replier.reqs) != 1 || replier.reqs[0].MessageID != "om_src_1" {
+	if len(replier.reqs) != 1 || replier.reqs[0].MessageID != "om_src_1" || replier.reqs[0].CleanCardMsgID != "om_clean_card_1" || replier.reqs[0].WorkspaceChatID != "oc_ws_1" {
 		t.Fatalf("unexpected replier reqs: %+v", replier.reqs)
 	}
 	if len(msgr.replies) != 0 {
 		t.Fatalf("expected 0 legacy ReplyText calls, got %d", len(msgr.replies))
+	}
+
+	// 2b. Long text mode (`--text`) splits cleanly across multiple sequential chunks without 3600 hard truncation.
+	replier.reqs = nil
+	replier.result = SourceThreadReplyResult{Status: "sent", Identity: "user", MessageID: "77001"}
+	longBody := strings.Repeat("这是一段用于测试超长自动拆楼的结论说明文字。\n", 220)
+	resLong, errLong := surf.replyToSourceThread(context.Background(), autoReplyTarget{
+		RequestID:       "req_long_1",
+		SourceChatID:    "oc_hermes_topic",
+		SourceMessageID: "om_src_long",
+		Trigger:         "/a -t",
+		ReplyAsUser:     true,
+		ReplyMode:       "thread_auto",
+		ReplyFormat:     "text",
+	}, longBody, nil, false, "", "")
+	if errLong != nil || resLong.Status != "sent" {
+		t.Fatalf("expected long chunked reply sent, got res=%+v err=%v", resLong, errLong)
+	}
+	if len(replier.reqs) < 2 {
+		t.Fatalf("expected >=2 chunks for long text reply, got %d", len(replier.reqs))
 	}
 
 	// 3. When SourceThreadReplier returns blocked (e.g. blacklist), NEVER fall back to Bot!
@@ -143,7 +165,7 @@ func TestSurfaceSourceThreadReplierRoutingAndNoBlacklistBypass(t *testing.T) {
 		Trigger:         "/axon!",
 		ReplyAsUser:     true,
 		ReplyMode:       "thread_auto",
-	}, "blocked text", nil, false)
+	}, "blocked text", nil, false, "", "")
 	if blkErr == nil || resBlk.Status != "blocked" {
 		t.Fatalf("expected blocked error without Bot fallback, got res=%+v err=%v", resBlk, blkErr)
 	}
@@ -172,11 +194,25 @@ func TestSurfaceSourceThreadReplierRoutingAndNoBlacklistBypass(t *testing.T) {
 		ReplyAsUser:     true,
 		ReplyIdentity:   "bot",
 		ReplyMode:       "thread_confirm",
-	}, "needs approval", nil, false)
+	}, "needs approval", nil, false, "", "")
 	if confErr != nil || resConf.Status != "pending_approval" || resConf.ApprovalID != "apv_confirm_1" {
 		t.Fatalf("expected thread_confirm to route to Gateway approval, got res=%+v err=%v", resConf, confErr)
 	}
 	if len(msgr.replies) != 0 {
 		t.Fatalf("thread_confirm must never call direct Bot ReplyText, got %d", len(msgr.replies))
+	}
+
+	// 5. buildShareableConclusionCard MUST enable forwarding and expose zero private buttons or tool traces.
+	shareCard := buildShareableConclusionCard(&liveTurnState{
+		SessionID: "sess_secret_123",
+		Steps:     []turnToolStep{{Title: "shell", Summary: "cat /etc/secret"}},
+	}, "### 结论\n一切正常")
+	rawCard, _ := json.Marshal(shareCard)
+	cardJSON := string(rawCard)
+	if !strings.Contains(cardJSON, `"enable_forward":true`) {
+		t.Fatalf("shareable card must set enable_forward=true: %s", cardJSON)
+	}
+	if strings.Contains(cardJSON, "sess_secret_123") || strings.Contains(cardJSON, "/etc/secret") || strings.Contains(cardJSON, `"tag":"button"`) {
+		t.Fatalf("shareable card leaked private data or buttons: %s", cardJSON)
 	}
 }

@@ -476,7 +476,7 @@ func (b *Bridge) handleBotGroupFollowup(ctx context.Context, ev lark.MessageEven
 	if sess, err := b.mgr.GetSession(ctx, sessID); err == nil {
 		isSuper = sess.IsSuper
 	}
-	prompt := buildUnifiedGroupPrompt(ev.ChatID, chatName, "话题追问", text, bundle, isSuper, true)
+	prompt := buildUnifiedGroupPrompt(ev.ChatID, chatName, "话题追问", text, bundle, isSuper, true, !replyAsUser)
 	promptCtx := core.WithPromptPublicGroup(core.WithPromptRequestID(ctx, recID), !isSuper)
 	if _, err := b.mgr.SendPromptWithAttachments(promptCtx, sessID, "feishu-self-cmd", prompt, "auto", savedAtts); err != nil {
 		log.Printf("warning: feishu group follow-up dispatch failed (sess=%s): %v", sessID, err)
@@ -655,13 +655,16 @@ func (b *Bridge) tryHandleSelfCommandWithAtts(ctx context.Context, sig core.Sign
 			replyAsUser = false
 			replyMode = "private"
 		}
-		if cmd.ReplyIdentity != "" {
+		if cmd.ReplyIdentity != "" && cmd.ReplyOverride != "private" {
 			replyIdentity = cmd.ReplyIdentity
 			if replyIdentity == "user" && replyMode == "" {
 				replyMode = "thread_auto"
 			}
 		}
-		if cmd.ConfirmReply {
+		if cmd.ReplyFormat == "card" && cmd.ReplyIdentity == "" && sig.Metadata["bot_in_chat"] == "true" && replyAsUser {
+			replyIdentity = "bot"
+		}
+		if cmd.ConfirmReply && cmd.ReplyOverride != "private" {
 			replyAsUser = true
 			replyMode = "thread_confirm"
 		}
@@ -675,6 +678,12 @@ func (b *Bridge) tryHandleSelfCommandWithAtts(ctx context.Context, sig core.Sign
 		if b.isExcludedOutboundChat(sig.ChatID) {
 			replyAsUser = false
 			replyMode = "private"
+		}
+		warningNote := ""
+		if cmd.UnknownFlag != "" {
+			replyAsUser = false
+			replyMode = "private"
+			warningNote = fmt.Sprintf("⚠️ 检测到未识别参数 `%s`，为防误发已自动降级为私密模式（仅你可见）；支持 `-p`/`--private` 私密、`-t`/`--text` 富文本、`-c`/`--card` 卡片。", cmd.UnknownFlag)
 		}
 
 		rootID := strings.TrimSpace(sig.Metadata["root_message_id"])
@@ -795,6 +804,8 @@ func (b *Bridge) tryHandleSelfCommandWithAtts(ctx context.Context, sig core.Sign
 			ReplyAsUser:   replyAsUser,
 			ReplyIdentity: replyIdentity,
 			ReplyMode:     replyMode,
+			ReplyFormat:   cmd.ReplyFormat,
+			WarningNote:   warningNote,
 			CreatedAt:     time.Now().UTC(),
 		}
 
@@ -802,11 +813,7 @@ func (b *Bridge) tryHandleSelfCommandWithAtts(ctx context.Context, sig core.Sign
 		if sessID != "" && surf != nil {
 			if adCfg.NotifyFeishu && !reused {
 				_ = surf.NotifyAutoDispatch(workCtx, rec)
-			} else if replyAsUser {
-				surf.RegisterAutoReplyTarget(workCtx, rec)
-			} else if adCfg.NotifyFeishu {
-				_ = surf.NotifyAutoDispatch(workCtx, rec)
-			} else if targetSpec == "super" {
+			} else {
 				surf.RegisterAutoReplyTarget(workCtx, rec)
 			}
 			preNotified = true
@@ -832,7 +839,7 @@ func (b *Bridge) tryHandleSelfCommandWithAtts(ctx context.Context, sig core.Sign
 			TriggerAttachments: atts,
 		})
 
-		prompt := buildUnifiedGroupPrompt(sig.ChatID, chatName, cmd.Command, cmd.Task, bundle, targetSpec == "super", reused && sinceCursor > 0)
+		prompt := buildUnifiedGroupPrompt(sig.ChatID, chatName, cmd.Command, cmd.Task, bundle, targetSpec == "super", reused && sinceCursor > 0, !replyAsUser)
 
 		savedAtts := b.downloadAndSaveFeishuImages(workCtx, sessID, bundle.ImageRefs)
 		if surf != nil {
@@ -843,7 +850,7 @@ func (b *Bridge) tryHandleSelfCommandWithAtts(ctx context.Context, sig core.Sign
 			phase := fmt.Sprintf("已读取%s（%d 条消息%s），正在分析...", bundle.ScopeLabel, bundle.MessageCount, imgHint)
 			surf.UpdateAutoDispatchPhase(workCtx, sessID, phase)
 		}
-		promptCtx := core.WithPromptPublicGroup(core.WithPromptRequestID(workCtx, rec.ID), targetSpec != "super")
+		promptCtx := core.WithPromptPublicGroup(core.WithPromptRequestID(workCtx, rec.ID), replyAsUser && targetSpec != "super")
 		if _, err := b.mgr.SendPromptWithAttachments(promptCtx, sessID, "feishu-self-cmd", prompt, "auto", savedAtts); err != nil {
 			log.Printf("warning: feishu self-command send prompt failed (cmd=%s sess=%s): %v", cmd.Command, sessID, err)
 			b.clearTriggerReaction(workCtx, msgID)

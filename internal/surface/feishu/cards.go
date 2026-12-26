@@ -598,6 +598,46 @@ func buildPublicTurnCard(st *liveTurnState) map[string]any {
 	return cardRoot(template, "Axon", subtitle, tagText, tagColor, elements)
 }
 
+// buildShareableConclusionCard renders a clean, strictly privacy-redacted, button-free Card 2.0
+// conclusion card (`enable_forward: true`) posted at the end of a Workspace topic so it can be
+// forwarded into shared groups or threads without leaking tool traces, file paths, or private buttons.
+func buildShareableConclusionCard(st *liveTurnState, rawAnswer string) map[string]any {
+	elapsed := time.Since(st.StartedAt)
+	if !st.FinishedAt.IsZero() {
+		elapsed = st.FinishedAt.Sub(st.StartedAt)
+	}
+	if elapsed < 0 {
+		elapsed = 0
+	}
+	subtitle := ""
+	if elapsed > 0 {
+		subtitle = "耗时 " + formatHumanDuration(elapsed)
+	}
+	clean := strings.TrimSpace(rewriteCardFileLinks(rawAnswer, "", ""))
+	elements := make([]any, 0, 6)
+	if clean == "" {
+		elements = append(elements, map[string]any{
+			"tag":     "markdown",
+			"content": "*（处理已完成）*",
+		})
+	} else {
+		elements = append(elements, markdownToCardElements(truncateStr(clean, 12000))...)
+	}
+	for _, img := range st.Images {
+		if img.ImageKey == "" {
+			continue
+		}
+		elements = append(elements, map[string]any{
+			"tag":        "img",
+			"img_key":    img.ImageKey,
+			"preview":    true,
+			"scale_type": "fit_horizontal",
+			"alt":        map[string]any{"tag": "plain_text", "content": "图片"},
+		})
+	}
+	return cardRoot("indigo", "Axon · 结论卡片", subtitle, "纯净可转发", "green", elements)
+}
+
 // publicSafePhaseLabel maps live turn state to a curated, high-level Chinese phase label
 // without ever interpolating tool names, commands, file paths, or SQL statements.
 func publicSafePhaseLabel(st *liveTurnState) string {

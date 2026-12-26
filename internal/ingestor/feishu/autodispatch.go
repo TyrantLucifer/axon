@@ -19,9 +19,11 @@ type SelfCommand struct {
 	TargetID      string // "super", preset.ID, or worker name
 	TargetName    string // human-friendly label
 	Task          string // clean task text (defaults to contextual instruction if omitted)
-	ReplyOverride string // "" (follow config) | "thread" (/axon! or --reply) | "private" (--private)
+	ReplyOverride string // "" (follow config) | "thread" (/axon! or --reply) | "private" (--private / -p)
 	ReplyIdentity string // "" (auto) | "user" (--as-user) | "bot" (--as-bot)
+	ReplyFormat   string // "" (default) | "text" (--text / -t) | "card" (--card / -c)
 	ConfirmReply  bool   // true when --confirm is explicitly specified
+	UnknownFlag   string // non-empty when an unrecognized leading flag forced fail-closed private delivery
 }
 
 var threadSessionCommandAliases = map[string]bool{
@@ -103,35 +105,99 @@ func ParseSelfCommand(rawText string, presets []core.AgentPreset, workerNames []
 	if rest == "" {
 		return SelfCommand{}, false
 	}
-	stripFlags := func(s string) (clean, override, identity string, confirm bool) {
-		for {
-			low := strings.ToLower(s)
-			switch {
-			case strings.HasPrefix(low, "--reply"):
-				override = "thread"
-				s = strings.TrimSpace(s[len("--reply"):])
-			case strings.HasPrefix(low, "--thread"):
-				override = "thread"
-				s = strings.TrimSpace(s[len("--thread"):])
-			case strings.HasPrefix(low, "--private"):
+	stripFlags := func(s string) (clean, override, identity, format, unknownFlag string, confirm bool) {
+		isFlagToken := func(tok string) bool {
+			if len(tok) >= 3 && strings.HasPrefix(tok, "--") {
+				c := tok[2]
+				return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
+			}
+			if len(tok) >= 2 && tok[0] == '-' && tok[1] != '-' {
+				for i := 1; i < len(tok); i++ {
+					c := tok[i]
+					isLetter := (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
+					if !isLetter && c != '-' {
+						return false
+					}
+				}
+				return true
+			}
+			return false
+		}
+		s = strings.TrimSpace(s)
+		for s != "" {
+			end := strings.IndexAny(s, " \t\r\n")
+			var tok, restAfter string
+			if end == -1 {
+				tok = s
+				restAfter = ""
+			} else {
+				tok = s[:end]
+				restAfter = strings.TrimSpace(s[end+1:])
+			}
+			if tok == "--" {
+				s = restAfter
+				break
+			}
+			low := strings.ToLower(tok)
+			switch low {
+			case "--reply", "--thread":
+				if override != "private" {
+					override = "thread"
+				}
+				s = restAfter
+			case "--private", "-p":
 				override = "private"
-				s = strings.TrimSpace(s[len("--private"):])
-			case strings.HasPrefix(low, "--as-user"):
-				override = "thread"
+				identity = ""
+				format = ""
+				confirm = false
+				s = restAfter
+			case "--text", "-t":
+				if override != "private" {
+					override = "thread"
+				}
 				identity = "user"
-				s = strings.TrimSpace(s[len("--as-user"):])
-			case strings.HasPrefix(low, "--as-bot"):
-				override = "thread"
+				format = "text"
+				s = restAfter
+			case "--card", "-c":
+				if override != "private" {
+					override = "thread"
+				}
+				format = "card"
+				s = restAfter
+			case "--as-user":
+				if override != "private" {
+					override = "thread"
+				}
+				identity = "user"
+				s = restAfter
+			case "--as-bot":
+				if override != "private" {
+					override = "thread"
+				}
 				identity = "bot"
-				s = strings.TrimSpace(s[len("--as-bot"):])
-			case strings.HasPrefix(low, "--confirm"):
-				override = "thread"
+				s = restAfter
+			case "--confirm":
+				if override != "private" {
+					override = "thread"
+				}
 				confirm = true
-				s = strings.TrimSpace(s[len("--confirm"):])
+				s = restAfter
 			default:
-				return s, override, identity, confirm
+				if isFlagToken(tok) {
+					if unknownFlag == "" {
+						unknownFlag = tok
+					}
+					override = "private"
+					identity = ""
+					format = ""
+					confirm = false
+					s = restAfter
+					continue
+				}
+				return s, override, identity, format, unknownFlag, confirm
 			}
 		}
+		return s, override, identity, format, unknownFlag, confirm
 	}
 	idx := strings.IndexAny(rest, " \t\r\n")
 	var token, body string
@@ -150,7 +216,7 @@ func ParseSelfCommand(rawText string, presets []core.AgentPreset, workerNames []
 			afterRoot := rest[len(root):]
 			if hasTodoSeparatorPrefix(afterRoot) {
 				sub := strings.TrimSpace(strings.TrimLeft(afterRoot, todoCommandSeparators))
-				sub, extraOverride, _, _ := stripFlags(sub)
+				sub, extraOverride, _, _, _, _ := stripFlags(sub)
 				if todoBody, isTodo := extractTodoSubcommandBody(sub); isTodo {
 					return SelfCommand{
 						Command:       "/" + root + " todo",
@@ -171,6 +237,8 @@ func ParseSelfCommand(rawText string, presets []core.AgentPreset, workerNames []
 	}
 	replyOverride := ""
 	replyIdentity := ""
+	replyFormat := ""
+	unknownFlag := ""
 	confirmReply := false
 	privateSuperShorthand := false
 	key := strings.ToLower(strings.TrimSpace(token))
@@ -182,35 +250,29 @@ func ParseSelfCommand(rawText string, presets []core.AgentPreset, workerNames []
 		privateSuperShorthand = true
 		key = strings.TrimRight(key, "?？")
 	}
-	for {
-		lowBody := strings.ToLower(body)
-		switch {
-		case strings.HasPrefix(lowBody, "--reply"):
-			replyOverride = "thread"
-			body = strings.TrimSpace(body[len("--reply"):])
-		case strings.HasPrefix(lowBody, "--thread"):
-			replyOverride = "thread"
-			body = strings.TrimSpace(body[len("--thread"):])
-		case strings.HasPrefix(lowBody, "--private"):
-			replyOverride = "private"
-			body = strings.TrimSpace(body[len("--private"):])
-		case strings.HasPrefix(lowBody, "--as-user"):
-			replyOverride = "thread"
-			replyIdentity = "user"
-			body = strings.TrimSpace(body[len("--as-user"):])
-		case strings.HasPrefix(lowBody, "--as-bot"):
-			replyOverride = "thread"
-			replyIdentity = "bot"
-			body = strings.TrimSpace(body[len("--as-bot"):])
-		case strings.HasPrefix(lowBody, "--confirm"):
-			replyOverride = "thread"
-			confirmReply = true
-			body = strings.TrimSpace(body[len("--confirm"):])
-		default:
-			goto doneFlags
-		}
+	var flagOverride, flagIdentity, flagFormat, flagUnknown string
+	var flagConfirm bool
+	body, flagOverride, flagIdentity, flagFormat, flagUnknown, flagConfirm = stripFlags(body)
+	if flagOverride != "" {
+		replyOverride = flagOverride
 	}
-doneFlags:
+	if flagIdentity != "" {
+		replyIdentity = flagIdentity
+	}
+	if flagFormat != "" {
+		replyFormat = flagFormat
+	}
+	if flagUnknown != "" {
+		unknownFlag = flagUnknown
+	}
+	if flagConfirm {
+		confirmReply = true
+	}
+	if replyOverride == "private" {
+		replyIdentity = ""
+		replyFormat = ""
+		confirmReply = false
+	}
 	if key == "" {
 		return SelfCommand{}, false
 	}
@@ -299,24 +361,32 @@ doneFlags:
 				subBody = strings.TrimSpace(sub[subIdx+1:])
 			}
 			if kind, id, name, matched := resolveExplicitTarget(subTok); matched {
-				cleanSubBody, extraOverride, extraID, extraConfirm := stripFlags(subBody)
+				cleanSubBody, extraOverride, extraID, extraFormat, extraUnknown, extraConfirm := stripFlags(subBody)
 				if extraOverride != "" {
 					replyOverride = extraOverride
 				}
 				if extraID != "" {
 					replyIdentity = extraID
 				}
+				if extraFormat != "" {
+					replyFormat = extraFormat
+				}
+				if extraUnknown != "" && unknownFlag == "" {
+					unknownFlag = extraUnknown
+				}
 				if extraConfirm {
 					confirmReply = true
 				}
-				if kind == "super" {
+				if kind == "super" || replyOverride == "private" {
 					replyOverride = "private"
 					replyIdentity = ""
+					replyFormat = ""
+					confirmReply = false
 				} else {
 					if replyOverride == "" {
 						replyOverride = "thread"
 					}
-					if replyIdentity == "" && replyOverride != "private" {
+					if replyIdentity == "" {
 						replyIdentity = "user"
 					}
 				}
@@ -328,14 +398,20 @@ doneFlags:
 					Task:          defaultTask(cleanSubBody),
 					ReplyOverride: replyOverride,
 					ReplyIdentity: replyIdentity,
+					ReplyFormat:   replyFormat,
 					ConfirmReply:  confirmReply,
+					UnknownFlag:   unknownFlag,
 				}, true
 			}
 		}
 		if replyOverride == "" {
 			replyOverride = "thread"
 		}
-		if replyIdentity == "" && replyOverride != "private" {
+		if replyOverride == "private" {
+			replyIdentity = ""
+			replyFormat = ""
+			confirmReply = false
+		} else if replyIdentity == "" {
 			replyIdentity = "user"
 		}
 		return SelfCommand{
@@ -346,7 +422,9 @@ doneFlags:
 			Task:          defaultTask(body),
 			ReplyOverride: replyOverride,
 			ReplyIdentity: replyIdentity,
+			ReplyFormat:   replyFormat,
 			ConfirmReply:  confirmReply,
+			UnknownFlag:   unknownFlag,
 		}, true
 	}
 

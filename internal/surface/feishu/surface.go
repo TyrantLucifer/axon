@@ -120,21 +120,26 @@ type autoReplyTarget struct {
 	ReplyAsUser        bool
 	ReplyIdentity      string // "" | "auto" | "user" | "bot"
 	ReplyMode          string // "" | "private" | "thread_auto" | "thread_confirm"
+	ReplyFormat        string // "" (default: card) | "text" (--text/-t) | "card" (--card/-c)
+	WarningNote        string
 	Trigger            string
 }
 
 // SourceThreadReplyReq asks the host bridge to deliver a command reply into its source Feishu
 // thread via outbound.Gateway.
 type SourceThreadReplyReq struct {
-	ChatID        string
-	MessageID     string
-	RootMessageID string
-	Trigger       string
-	Text          string
-	Identity      string // "" | "auto" | "user" | "bot"
-	Mode          string // "" | "thread_auto" | "thread_confirm"
-	SessionID     string
-	RequestID     string
+	ChatID          string
+	MessageID       string
+	RootMessageID   string
+	Trigger         string
+	Text            string
+	Identity        string // "" | "auto" | "user" | "bot"
+	Mode            string // "" | "thread_auto" | "thread_confirm"
+	Format          string // "" | "text" | "card"
+	WorkspaceChatID string
+	CleanCardMsgID  string
+	SessionID       string
+	RequestID       string
 }
 
 // SourceThreadReplyResult reports the outcome of delivering a reply into the source thread.
