@@ -1545,14 +1545,14 @@ for line in sys.stdin:
 		}
 	})
 
-	// Subcase C: Both process #1 and #2 are poisoned -> first turn fails cleanly after 2 attempts
-	// AND evicts process #2 from pool so the next turn recovers on healthy process #3.
+	// Subcase C: All 4 attempts (acpMaxPoisonRebuildTries) are poisoned -> first turn fails cleanly
+	// AND evicts the 4th poisoned process from pool so the next turn recovers on healthy process #5.
 	t.Run("persistent_poison_fails_bounded_and_evicts_for_next_turn", func(t *testing.T) {
 		stateFile := filepath.Join(dir, "state_c.txt")
 		pool := newACPPool("fake-acp-c")
 		defer func() { _ = pool.Close() }()
 
-		env := []string{"MOCK_STATE_FILE=" + stateFile, "MOCK_POISON_COUNT=2"}
+		env := []string{"MOCK_STATE_FILE=" + stateFile, "MOCK_POISON_COUNT=4"}
 		h := newACPHandle(drv, pool, worker.StartWorkerReq{
 			SessionID:       "sess_poison_c1",
 			NativeSessionID: "native-c1",
@@ -1566,17 +1566,20 @@ for line in sys.stdin:
 		if err := h.Prompt(context.Background(), worker.PromptInput{Text: "first"}); err != nil {
 			t.Fatalf("Prompt 1 failed: %v", err)
 		}
-		_, _, outcome1 := collectACPTurn(t, h, 5*time.Second)
+		_, notices1, outcome1 := collectACPTurn(t, h, 5*time.Second)
 		if outcome1 != "failed" {
-			t.Fatalf("expected failed when both spawn=1 and spawn=2 are poisoned, got %q", outcome1)
+			t.Fatalf("expected failed when all %d spawns are poisoned, got %q", acpMaxPoisonRebuildTries, outcome1)
+		}
+		if !strings.Contains(strings.Join(notices1, "\n"), "代理或上游网络超时/EOF") {
+			t.Fatalf("expected proxy/network root-cause hint on persistent unhydrated catalog failure, got %v", notices1)
 		}
 
 		if err := h.Prompt(context.Background(), worker.PromptInput{Text: "retry after outage"}); err != nil {
 			t.Fatalf("Prompt 2 failed: %v", err)
 		}
 		deltas2, _, outcome2 := collectACPTurn(t, h, 5*time.Second)
-		if outcome2 != "completed" || !strings.Contains(deltas2, "spawn=3") {
-			t.Fatalf("expected next turn to recover on fresh spawn=3, got outcome=%q deltas=%q", outcome2, deltas2)
+		if outcome2 != "completed" || !strings.Contains(deltas2, "spawn=5") {
+			t.Fatalf("expected next turn to recover on fresh spawn=5, got outcome=%q deltas=%q", outcome2, deltas2)
 		}
 	})
 
@@ -1883,6 +1886,10 @@ func TestGeminiDriverBuildACPConfigPerSessionIsolation(t *testing.T) {
 	if cfgA.IdleTimeout <= 0 {
 		t.Fatalf("expected positive IdleTimeout for dedicated Gemini ACP processes, got %v", cfgA.IdleTimeout)
 	}
+	agyCfg := (&AgyDriver{Binary: "agy"}).BuildACPConfig(worker.StartWorkerReq{Workdir: dirA})
+	if !agyCfg.RequireModelCatalog {
+		t.Fatalf("expected AgyDriver.BuildACPConfig RequireModelCatalog=true to evict unhydrated catalogs pre-prompt")
+	}
 
 	cfgMissing := drv.BuildACPConfig(worker.StartWorkerReq{Workdir: filepath.Join(dirA, "does-not-exist")})
 	if cfgMissing.Workdir != "" {
@@ -2063,8 +2070,9 @@ for line in sys.stdin:
 }
 
 type dedicatedIdleACPTestDriver struct {
-	scriptPath  string
-	idleTimeout time.Duration
+	scriptPath          string
+	idleTimeout         time.Duration
+	requireModelCatalog bool
 }
 
 func (d *dedicatedIdleACPTestDriver) Name() string { return "fake-dedicated-acp" }
@@ -2082,12 +2090,13 @@ func (d *dedicatedIdleACPTestDriver) NativeResumeCommand(_, _ string) (worker.Na
 }
 func (d *dedicatedIdleACPTestDriver) BuildACPConfig(req worker.StartWorkerReq) ACPConfig {
 	return ACPConfig{
-		Command:      "python3",
-		Args:         []string{"-u", d.scriptPath},
-		Workdir:      resolveExistingDir(req.Workdir),
-		AutoApprove:  true,
-		SharedDaemon: false,
-		IdleTimeout:  d.idleTimeout,
+		Command:             "python3",
+		Args:                []string{"-u", d.scriptPath},
+		Workdir:             resolveExistingDir(req.Workdir),
+		AutoApprove:         true,
+		SharedDaemon:        false,
+		IdleTimeout:         d.idleTimeout,
+		RequireModelCatalog: d.requireModelCatalog,
 	}
 }
 
@@ -2491,14 +2500,14 @@ for line in sys.stdin:
 		}
 	})
 
-	// Case 2: Persistent catalog failure on both process #1 and #2 -> Turn 1 MUST fail cleanly
-	// (outcome="failed", never "completed") after 2 attempts AND close poisoned process #2 so
-	// Turn 2 spawns fresh process #3 and recovers.
+	// Case 2: Persistent catalog failure across all 4 attempts -> Turn 1 MUST fail cleanly
+	// (outcome="failed", never "completed") after bounded attempts AND close poisoned process #4
+	// so Turn 2 spawns fresh process #5 and recovers.
 	t.Run("persistent_failure_reports_failed_and_evicts_dedicated_process", func(t *testing.T) {
 		stateFile := filepath.Join(dir, "state_2.txt")
 		h := newACPHandle(drv, nil, worker.StartWorkerReq{
 			SessionID: "sess_plan_2",
-			ExtraEnv:  []string{"MOCK_STATE_FILE=" + stateFile, "MOCK_POISON_COUNT=2"},
+			ExtraEnv:  []string{"MOCK_STATE_FILE=" + stateFile, "MOCK_POISON_COUNT=4"},
 		})
 		h.resumeDelay = 0
 		h.rebuildDelay = 5 * time.Millisecond
@@ -2507,12 +2516,15 @@ for line in sys.stdin:
 		if err := h.Prompt(context.Background(), worker.PromptInput{Text: "first"}); err != nil {
 			t.Fatalf("Prompt 1 failed: %v", err)
 		}
-		deltas1, _, outcome1 := collectACPTurn(t, h, 5*time.Second)
+		deltas1, notices1, outcome1 := collectACPTurn(t, h, 5*time.Second)
 		if outcome1 != "failed" {
-			t.Fatalf("expected outcome=failed when both attempts hit plan model not specified, got %q (deltas=%q)", outcome1, deltas1)
+			t.Fatalf("expected outcome=failed when all %d attempts hit plan model not specified, got %q (deltas=%q)", acpMaxPoisonRebuildTries, outcome1, deltas1)
 		}
 		if !strings.Contains(deltas1, "plan model not specified") {
 			t.Fatalf("expected diagnostic error banner on terminal failure, got %q", deltas1)
+		}
+		if !strings.Contains(strings.Join(notices1, "\n"), "代理或上游网络超时/EOF") {
+			t.Fatalf("expected proxy/network root-cause hint on unhydrated executor failure, got %v", notices1)
 		}
 		h.mu.Lock()
 		connAfterFail := h.conn
@@ -2521,14 +2533,14 @@ for line in sys.stdin:
 			t.Fatalf("expected poisoned dedicated conn to be detached and closed after failed turn")
 		}
 
-		// Turn 2: spawn=3 is healthy (MOCK_POISON_COUNT=2). Even if process #3 starts with
-		// currentModelId="", Axon must recover cleanly on fresh process #3 (or retry with set_model).
+		// Turn 2: spawn=5 is healthy (MOCK_POISON_COUNT=4). Even if process #5 starts with
+		// currentModelId="", Axon must bind the first valid advertised model immediately on Turn 2.
 		if err := h.Prompt(context.Background(), worker.PromptInput{Text: "continue"}); err != nil {
 			t.Fatalf("Prompt 2 failed: %v", err)
 		}
 		deltas2, _, outcome2 := collectACPTurn(t, h, 5*time.Second)
-		if outcome2 != "completed" || !strings.Contains(deltas2, "model=gemini-2.5-pro") {
-			t.Fatalf("expected Turn 2 to recover cleanly with bound model, got outcome=%q deltas=%q", outcome2, deltas2)
+		if outcome2 != "completed" || !strings.Contains(deltas2, "spawn=5") || !strings.Contains(deltas2, "model=gemini-2.5-pro") {
+			t.Fatalf("expected Turn 2 to recover cleanly on spawn=5 with bound model, got outcome=%q deltas=%q", outcome2, deltas2)
 		}
 	})
 
@@ -2555,6 +2567,267 @@ for line in sys.stdin:
 		}
 		if strings.Contains(strings.Join(notices, "\n"), "自动重新建立会话并重试") {
 			t.Fatalf("must NOT retry prose reply quoting error, notices=%v", notices)
+		}
+	})
+}
+
+func TestACPRequireModelCatalogPrePromptRebuildAndRecovery(t *testing.T) {
+	// Simulates AgyDriver (SharedDaemon=false, RequireModelCatalog=true) under flaky proxy/network
+	// conditions where the first N spawned processes fail LoadCodeAssist/FetchAvailableModels and
+	// return an empty model catalog (availableModels=[], currentModelId="").
+	script := `#!/usr/bin/env python3
+import fcntl, json, os, sys
+
+state_file = os.environ["MOCK_STATE_FILE"]
+prompt_log = os.environ.get("MOCK_PROMPT_LOG", "")
+poison_count = int(os.environ.get("MOCK_POISON_COUNT", "0"))
+always_exec_fail = os.environ.get("MOCK_ALWAYS_EXEC_FAIL", "") == "1"
+
+with open(state_file, "a+") as f:
+    fcntl.flock(f, fcntl.LOCK_EX)
+    f.seek(0)
+    raw = f.read().strip()
+    spawn_num = (int(raw) if raw else 0) + 1
+    f.seek(0)
+    f.truncate()
+    f.write(str(spawn_num))
+    f.flush()
+
+poisoned = spawn_num <= poison_count
+models_by_sid = {}
+
+def send(obj):
+    sys.stdout.write(json.dumps(obj) + "\n")
+    sys.stdout.flush()
+
+for line in sys.stdin:
+    line = line.strip()
+    if not line:
+        continue
+    msg = json.loads(line)
+    m = msg.get("method", "")
+    rid = msg.get("id")
+    params = msg.get("params") or {}
+    if m == "initialize":
+        send({
+            "jsonrpc": "2.0", "id": rid,
+            "result": {
+                "protocolVersion": 1,
+                "agentCapabilities": {
+                    "loadSession": True,
+                    "sessionCapabilities": {"resume": {}, "close": {}}
+                }
+            }
+        })
+    elif m in ("session/new", "session/resume", "session/load"):
+        sid = params.get("sessionId") or f"cat-sid-{spawn_num}"
+        if poisoned:
+            models_by_sid[sid] = ""
+            send({
+                "jsonrpc": "2.0", "id": rid,
+                "result": {
+                    "sessionId": sid,
+                    "models": {"currentModelId": "", "availableModels": []}
+                }
+            })
+        else:
+            models_by_sid[sid] = ""
+            send({
+                "jsonrpc": "2.0", "id": rid,
+                "result": {
+                    "sessionId": sid,
+                    "models": {
+                        "currentModelId": "",
+                        "availableModels": [
+                            {"modelId": "gemini-2.5-pro", "name": "Gemini 2.5 Pro"}
+                        ]
+                    }
+                }
+            })
+    elif m == "session/set_model":
+        sid = params.get("sessionId", "")
+        mid = params.get("modelId", "")
+        if poisoned or mid != "gemini-2.5-pro":
+            send({
+                "jsonrpc": "2.0", "id": rid,
+                "error": {"code": -32602, "message": f"Unknown model ID: {mid}"}
+            })
+        else:
+            models_by_sid[sid] = mid
+            send({"jsonrpc": "2.0", "id": rid, "result": {}})
+    elif m == "session/close":
+        send({"jsonrpc": "2.0", "id": rid, "result": {}})
+    elif m == "session/prompt":
+        sid = params.get("sessionId", "")
+        if prompt_log:
+            with open(prompt_log, "a") as pf:
+                pf.write(f"spawn={spawn_num} sid={sid} model={models_by_sid.get(sid, '')}\n")
+        if always_exec_fail or poisoned or models_by_sid.get(sid, "") == "":
+            send({
+                "jsonrpc": "2.0", "method": "session/update",
+                "params": {
+                    "sessionId": sid,
+                    "update": {
+                        "sessionUpdate": "agent_message_chunk",
+                        "content": {"type": "text", "text": "\n⚠ failed to construct executor: plan model not specified; you must specify a valid model\n"}
+                    }
+                }
+            })
+        else:
+            send({
+                "jsonrpc": "2.0", "method": "session/update",
+                "params": {
+                    "sessionId": sid,
+                    "update": {
+                        "sessionUpdate": "agent_message_chunk",
+                        "content": {"type": "text", "text": f"ok spawn={spawn_num} sid={sid} model={models_by_sid.get(sid,'')}"}
+                    }
+                }
+            })
+        send({"jsonrpc": "2.0", "id": rid, "result": {"stopReason": "end_turn"}})
+`
+	dir := t.TempDir()
+	pyFile := filepath.Join(dir, "mock_acp_require_catalog.py")
+	if err := os.WriteFile(pyFile, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	drv := &dedicatedIdleACPTestDriver{
+		scriptPath:          pyFile,
+		idleTimeout:         time.Hour,
+		requireModelCatalog: true,
+	}
+
+	// Subcase 1: Default/empty requested model + 3 consecutive poisoned spawns -> recovers on spawn=4
+	// pre-prompt without ever sending session/prompt to spawns 1..3 or persisting poisoned native IDs.
+	t.Run("pre_prompt_evicts_default_model_across_multiple_poisoned_spawns", func(t *testing.T) {
+		stateFile := filepath.Join(dir, "req_state_1.txt")
+		promptLog := filepath.Join(dir, "req_prompts_1.log")
+		h := newACPHandle(drv, nil, worker.StartWorkerReq{
+			SessionID: "sess_req_1",
+			ExtraEnv:  []string{"MOCK_STATE_FILE=" + stateFile, "MOCK_PROMPT_LOG=" + promptLog, "MOCK_POISON_COUNT=3"},
+		})
+		h.resumeDelay = 0
+		h.rebuildDelay = 5 * time.Millisecond
+		defer func() { _ = h.Close() }()
+
+		if err := h.Prompt(context.Background(), worker.PromptInput{Text: "hello"}); err != nil {
+			t.Fatalf("Prompt failed: %v", err)
+		}
+		deltas, notices, outcome := collectACPTurn(t, h, 5*time.Second)
+		if outcome != "completed" {
+			t.Fatalf("expected completed on spawn=4, got %q (deltas=%q notices=%v)", outcome, deltas, notices)
+		}
+		if !strings.Contains(deltas, "spawn=4") || !strings.Contains(deltas, "sid=cat-sid-4") || !strings.Contains(deltas, "model=gemini-2.5-pro") {
+			t.Fatalf("expected clean session created on healthy spawn=4, got %q", deltas)
+		}
+		if gotNID := h.NativeSessionID(); gotNID != "cat-sid-4" {
+			t.Fatalf("expected NativeSessionID=cat-sid-4 (not poisoned cat-sid-1), got %q", gotNID)
+		}
+		rawLog, _ := os.ReadFile(promptLog)
+		if strings.Contains(string(rawLog), "spawn=1") || strings.Contains(string(rawLog), "spawn=2") || strings.Contains(string(rawLog), "spawn=3") {
+			t.Fatalf("must NOT send session/prompt to poisoned spawns 1..3, log=%q", string(rawLog))
+		}
+		joined := strings.Join(notices, "\n")
+		if !strings.Contains(joined, "1/3") || !strings.Contains(joined, "2/3") || !strings.Contains(joined, "3/3") {
+			t.Fatalf("expected numbered rebuild notices (1/3..3/3), got %q", joined)
+		}
+	})
+
+	// Subcase 2: Persistent outage across all 4 spawns -> fails cleanly without sending any prompt,
+	// does not persist poisoned nativeID, surfaces proxy/network hint, and recovers on Turn 2 (spawn=5).
+	t.Run("persistent_outage_fails_with_proxy_hint_and_recovers_next_turn", func(t *testing.T) {
+		stateFile := filepath.Join(dir, "req_state_2.txt")
+		promptLog := filepath.Join(dir, "req_prompts_2.log")
+		h := newACPHandle(drv, nil, worker.StartWorkerReq{
+			SessionID: "sess_req_2",
+			ExtraEnv:  []string{"MOCK_STATE_FILE=" + stateFile, "MOCK_PROMPT_LOG=" + promptLog, "MOCK_POISON_COUNT=4"},
+		})
+		h.resumeDelay = 0
+		h.rebuildDelay = 5 * time.Millisecond
+		defer func() { _ = h.Close() }()
+
+		if err := h.Prompt(context.Background(), worker.PromptInput{Text: "during outage"}); err != nil {
+			t.Fatalf("Prompt 1 failed: %v", err)
+		}
+		deltas1, notices1, outcome1 := collectACPTurn(t, h, 5*time.Second)
+		if outcome1 != "failed" {
+			t.Fatalf("expected failed after 4 poisoned spawns, got %q (deltas=%q notices=%v)", outcome1, deltas1, notices1)
+		}
+		if rawLog, _ := os.ReadFile(promptLog); strings.TrimSpace(string(rawLog)) != "" {
+			t.Fatalf("must NOT send any session/prompt during unhydrated catalog outage, log=%q", string(rawLog))
+		}
+		if gotNID := h.NativeSessionID(); gotNID != "" {
+			t.Fatalf("must NOT persist poisoned nativeID after outage failure, got %q", gotNID)
+		}
+		if !strings.Contains(strings.Join(notices1, "\n"), "代理或上游网络超时/EOF") {
+			t.Fatalf("expected proxy/network diagnostic hint, got %v", notices1)
+		}
+
+		// Turn 2 after network recovers (spawn=5 healthy).
+		if err := h.Prompt(context.Background(), worker.PromptInput{Text: "after recovery"}); err != nil {
+			t.Fatalf("Prompt 2 failed: %v", err)
+		}
+		deltas2, _, outcome2 := collectACPTurn(t, h, 5*time.Second)
+		if outcome2 != "completed" || !strings.Contains(deltas2, "spawn=5") || !strings.Contains(deltas2, "sid=cat-sid-5") {
+			t.Fatalf("expected clean Turn 2 recovery on spawn=5, got outcome=%q deltas=%q", outcome2, deltas2)
+		}
+	})
+
+	// Subcase 3: Resuming an existing conversation whose currentModelId="" on a healthy server
+	// must bind the first valid advertised model immediately on spawn=1 (zero wasted prompt attempts).
+	t.Run("resumed_session_with_empty_current_model_binds_on_first_attempt", func(t *testing.T) {
+		stateFile := filepath.Join(dir, "req_state_3.txt")
+		promptLog := filepath.Join(dir, "req_prompts_3.log")
+		h := newACPHandle(drv, nil, worker.StartWorkerReq{
+			SessionID:       "sess_req_3",
+			NativeSessionID: "existing-outage-sid",
+			ExtraEnv:        []string{"MOCK_STATE_FILE=" + stateFile, "MOCK_PROMPT_LOG=" + promptLog, "MOCK_POISON_COUNT=0"},
+		})
+		h.resumeDelay = 0
+		h.rebuildDelay = 5 * time.Millisecond
+		defer func() { _ = h.Close() }()
+
+		if err := h.Prompt(context.Background(), worker.PromptInput{Text: "continue"}); err != nil {
+			t.Fatalf("Prompt failed: %v", err)
+		}
+		deltas, notices, outcome := collectACPTurn(t, h, 5*time.Second)
+		if outcome != "completed" {
+			t.Fatalf("expected completed on first attempt, got %q (deltas=%q notices=%v)", outcome, deltas, notices)
+		}
+		if !strings.Contains(deltas, "spawn=1") || !strings.Contains(deltas, "sid=existing-outage-sid") || !strings.Contains(deltas, "model=gemini-2.5-pro") {
+			t.Fatalf("expected immediate model binding on spawn=1, got %q", deltas)
+		}
+		if strings.Contains(strings.Join(notices, "\n"), "自动重新建立会话") {
+			t.Fatalf("should NOT need retry when server catalog is healthy, notices=%v", notices)
+		}
+	})
+
+	// Subcase 4: Healthy catalog whose prompt persistently returns executor failure must only retry
+	// once (total 2 spawns, not 4) to avoid pointless rebuild loops on deterministic failures.
+	t.Run("healthy_catalog_executor_failure_retries_once_not_four_times", func(t *testing.T) {
+		stateFile := filepath.Join(dir, "req_state_4.txt")
+		h := newACPHandle(drv, nil, worker.StartWorkerReq{
+			SessionID:       "sess_req_4",
+			NativeSessionID: "existing-healthy-sid",
+			ExtraEnv:        []string{"MOCK_STATE_FILE=" + stateFile, "MOCK_POISON_COUNT=0", "MOCK_ALWAYS_EXEC_FAIL=1"},
+		})
+		h.resumeDelay = 0
+		h.rebuildDelay = 5 * time.Millisecond
+		defer func() { _ = h.Close() }()
+
+		if err := h.Prompt(context.Background(), worker.PromptInput{Text: "hello"}); err != nil {
+			t.Fatalf("Prompt failed: %v", err)
+		}
+		_, _, outcome := collectACPTurn(t, h, 5*time.Second)
+		if outcome != "failed" {
+			t.Fatalf("expected failed, got %q", outcome)
+		}
+		rawCount, err := os.ReadFile(stateFile)
+		if err != nil {
+			t.Fatalf("read stateFile: %v", err)
+		}
+		if strings.TrimSpace(string(rawCount)) != "2" {
+			t.Fatalf("expected exactly 2 spawns for healthy-catalog executor failure, got %q", strings.TrimSpace(string(rawCount)))
 		}
 	})
 }

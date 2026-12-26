@@ -22,11 +22,12 @@ import (
 )
 
 const (
-	maxACPImageBytes        = 10 * 1024 * 1024
-	acpResumeNoticeDelay    = 3 * time.Second
-	acpPoisonRebuildDelay   = 500 * time.Millisecond
-	acpExecutorPrefixMaxLen = 384
-	maxACPStagedEvents      = 256
+	maxACPImageBytes         = 10 * 1024 * 1024
+	acpResumeNoticeDelay     = 3 * time.Second
+	acpPoisonRebuildDelay    = 500 * time.Millisecond
+	acpMaxPoisonRebuildTries = 4 // 1 initial attempt + 3 fresh-process rebuilds with backoff
+	acpExecutorPrefixMaxLen  = 384
+	maxACPStagedEvents       = 256
 )
 
 var errACPPoisonedModelCache = errors.New("acp server model catalog unhydrated")
@@ -211,47 +212,48 @@ type acpHandle struct {
 	req           worker.StartWorkerReq
 	stallInterval time.Duration
 
-	mu               sync.Mutex
-	closed           bool
-	closedCh         chan struct{}
-	phase            acpSessionPhase
-	nativeID         string
-	handoff          string
-	conn             *acpConn
-	bindingConn      *acpConn
-	bindingSID       string
-	quarantinedConns map[*acpConn]struct{}
-	dedicatedConn    bool
-	acpSessionID     string
-	subagents        map[string]*acpSubagentState
-	stagedEvents     []core.CanonicalEvent
-	effectiveModel   string
-	sessionHasModels bool
-	nextTurnSeq      uint64
-	completedSeq     uint64
-	cancelledSeq     uint64
-	turnActive       bool
-	turnCancelled    bool
-	turnTimedOut     bool
-	turnToolCalls    int
-	turnCleanChars   int
-	prefixDecided    bool
-	prefixBuf        strings.Builder
-	turnCancelFn     context.CancelFunc
-	turnDoneCh       <-chan struct{}
-	resumeDelay      time.Duration
-	rebuildDelay     time.Duration
-	idleTimeout      time.Duration
-	idleTimer        *time.Timer
-	idleTimerGen     uint64
-	lastContextUsed  int64
-	lastContextSize  int64
-	lastTurnUsage    *acpTurnUsage
-	toolMeta         map[string]acpToolTrack
-	droppedDeltaBuf  strings.Builder
-	deltaDropping    bool
-	agyTailer        *agySubagentTailer
-	agyTailerRetired bool
+	mu                sync.Mutex
+	closed            bool
+	closedCh          chan struct{}
+	phase             acpSessionPhase
+	nativeID          string
+	handoff           string
+	conn              *acpConn
+	bindingConn       *acpConn
+	bindingSID        string
+	quarantinedConns  map[*acpConn]struct{}
+	dedicatedConn     bool
+	acpSessionID      string
+	subagents         map[string]*acpSubagentState
+	stagedEvents      []core.CanonicalEvent
+	effectiveModel    string
+	sessionHasModels  bool
+	nextTurnSeq       uint64
+	completedSeq      uint64
+	cancelledSeq      uint64
+	turnActive        bool
+	turnCancelled     bool
+	turnTimedOut      bool
+	turnToolCalls     int
+	turnCleanChars    int
+	prefixDecided     bool
+	prefixBuf         strings.Builder
+	turnCancelFn      context.CancelFunc
+	turnDoneCh        <-chan struct{}
+	resumeDelay       time.Duration
+	rebuildDelay      time.Duration
+	maxPoisonAttempts int
+	idleTimeout       time.Duration
+	idleTimer         *time.Timer
+	idleTimerGen      uint64
+	lastContextUsed   int64
+	lastContextSize   int64
+	lastTurnUsage     *acpTurnUsage
+	toolMeta          map[string]acpToolTrack
+	droppedDeltaBuf   strings.Builder
+	deltaDropping     bool
+	agyTailer         *agySubagentTailer
+	agyTailerRetired  bool
 
 	lastEventUnixNs atomic.Int64
 	promptSem       chan struct{}
@@ -261,21 +263,22 @@ type acpHandle struct {
 
 func newACPHandle(driver ACPDriver, pool *acpPool, req worker.StartWorkerReq) *acpHandle {
 	return &acpHandle{
-		driver:           driver,
-		pool:             pool,
-		req:              req,
-		stallInterval:    configuredStallNoticeInterval(),
-		resumeDelay:      acpResumeNoticeDelay,
-		rebuildDelay:     acpPoisonRebuildDelay,
-		nativeID:         req.NativeSessionID,
-		effectiveModel:   strings.TrimSpace(req.Model),
-		handoff:          req.HandoffContext,
-		closedCh:         make(chan struct{}),
-		events:           make(chan core.CanonicalEvent, 1024),
-		promptSem:        make(chan struct{}, 1),
-		quarantinedConns: make(map[*acpConn]struct{}),
-		subagents:        make(map[string]*acpSubagentState),
-		toolMeta:         make(map[string]acpToolTrack),
+		driver:            driver,
+		pool:              pool,
+		req:               req,
+		stallInterval:     configuredStallNoticeInterval(),
+		resumeDelay:       acpResumeNoticeDelay,
+		rebuildDelay:      acpPoisonRebuildDelay,
+		maxPoisonAttempts: acpMaxPoisonRebuildTries,
+		nativeID:          req.NativeSessionID,
+		effectiveModel:    strings.TrimSpace(req.Model),
+		handoff:           req.HandoffContext,
+		closedCh:          make(chan struct{}),
+		events:            make(chan core.CanonicalEvent, 1024),
+		promptSem:         make(chan struct{}, 1),
+		quarantinedConns:  make(map[*acpConn]struct{}),
+		subagents:         make(map[string]*acpSubagentState),
+		toolMeta:          make(map[string]acpToolTrack),
 	}
 }
 
@@ -369,7 +372,16 @@ func (h *acpHandle) executeTurn(seq uint64, promptText string, attachments []cor
 		callErr error
 	)
 
-	for attempt := 0; attempt < 2; attempt++ {
+	h.mu.Lock()
+	maxAttempts := h.maxPoisonAttempts
+	h.mu.Unlock()
+	if maxAttempts < 2 {
+		maxAttempts = acpMaxPoisonRebuildTries
+	}
+	repairModel := false
+	healthyRepairTried := false
+
+	for attempt := 0; attempt < maxAttempts; attempt++ {
 		h.mu.Lock()
 		h.turnToolCalls = 0
 		h.turnCleanChars = 0
@@ -402,7 +414,7 @@ func (h *acpHandle) executeTurn(seq uint64, promptText string, attachments []cor
 			close(readyDone)
 		}
 
-		conn, sid, err := h.ensureSession(turnCtx, attempt > 0, attempt == 0)
+		conn, sid, err := h.ensureSession(turnCtx, repairModel)
 		close(readyCh)
 		<-readyDone
 		if err != nil {
@@ -413,16 +425,20 @@ func (h *acpHandle) executeTurn(seq uint64, promptText string, attachments []cor
 				h.emitTerminalNotice("turn interrupted", "interrupted")
 				return
 			}
-			if errors.Is(err, errACPPoisonedModelCache) && attempt == 0 {
-				h.emitNotice("检测到 ACP 进程模型目录未就绪，正在重建连接并重试…")
-				if !h.waitRebuildDelay(turnCtx) {
-					if h.isClosed() {
+			if errors.Is(err, errACPPoisonedModelCache) {
+				if attempt < maxAttempts-1 {
+					h.emitNotice(fmt.Sprintf("检测到 ACP 进程模型目录未就绪，正在重建连接并重试（%d/%d）…", attempt+1, maxAttempts-1))
+					if !h.waitRebuildDelay(turnCtx, attempt) {
+						if h.isClosed() {
+							return
+						}
+						h.emitTerminalNotice("turn interrupted", "interrupted")
 						return
 					}
-					h.emitTerminalNotice("turn interrupted", "interrupted")
-					return
+					continue
 				}
-				continue
+				h.emitTerminalNotice(fmt.Sprintf("%s acp 模型目录初始化失败（已重试 %d 次，通常为代理或上游网络超时/EOF，请检查代理链路后重试）: %v", h.driver.Name(), maxAttempts, err), "failed")
+				return
 			}
 			h.emitTerminalNotice(fmt.Sprintf("%s acp session init failed: %v", h.driver.Name(), err), "failed")
 			return
@@ -483,14 +499,26 @@ func (h *acpHandle) executeTurn(seq uint64, promptText string, attachments []cor
 			execErr := strings.TrimSpace(bufferedPrefix)
 			evictPoisonedConn := !sessionHasModels
 			h.quarantineSession(conn, sid, evictPoisonedConn)
-			if attempt == 0 {
-				h.emitNotice("检测到 ACP 模型执行器冷恢复异常，正在自动重新建立会话并重试…")
-				if evictPoisonedConn && !h.waitRebuildDelay(turnCtx) {
-					if h.isClosed() {
+			canRetry := false
+			if evictPoisonedConn {
+				canRetry = attempt < maxAttempts-1
+			} else if !healthyRepairTried {
+				canRetry = attempt < maxAttempts-1
+				healthyRepairTried = true
+			}
+			if canRetry {
+				repairModel = true
+				if evictPoisonedConn {
+					h.emitNotice(fmt.Sprintf("检测到 ACP 模型执行器冷恢复异常，正在自动重新建立会话并重试（%d/%d）…", attempt+1, maxAttempts-1))
+					if !h.waitRebuildDelay(turnCtx, attempt) {
+						if h.isClosed() {
+							return
+						}
+						h.emitTerminalNotice("turn interrupted", "interrupted")
 						return
 					}
-					h.emitTerminalNotice("turn interrupted", "interrupted")
-					return
+				} else {
+					h.emitNotice("检测到 ACP 模型执行器冷恢复异常，正在自动重新建立会话并重试…")
 				}
 				continue
 			}
@@ -499,7 +527,11 @@ func (h *acpHandle) executeTurn(seq uint64, promptText string, attachments []cor
 				Payload: marshalPayload(map[string]string{"delta": bufferedPrefix}),
 			})
 			h.emitUsageFromTurn(promptRes.Usage)
-			h.emitTerminalNotice(fmt.Sprintf("%s acp executor failed: %s", h.driver.Name(), execErr), "failed")
+			if !sessionHasModels {
+				h.emitTerminalNotice(fmt.Sprintf("%s acp executor failed（模型目录未就绪，通常为代理或上游网络超时/EOF，请检查代理链路后重试）: %s", h.driver.Name(), execErr), "failed")
+			} else {
+				h.emitTerminalNotice(fmt.Sprintf("%s acp executor failed: %s", h.driver.Name(), execErr), "failed")
+			}
 			return
 		}
 		if bufferedPrefix != "" {
@@ -590,12 +622,19 @@ func (h *acpHandle) flushDroppedDeltas() {
 	}
 }
 
-func (h *acpHandle) waitRebuildDelay(ctx context.Context) bool {
+func (h *acpHandle) waitRebuildDelay(ctx context.Context, attempt int) bool {
 	h.mu.Lock()
 	d := h.rebuildDelay
 	h.mu.Unlock()
 	if d <= 0 {
 		return true
+	}
+	if attempt > 0 {
+		shift := attempt
+		if shift > 3 {
+			shift = 3
+		}
+		d <<= shift
 	}
 	timer := time.NewTimer(d)
 	defer timer.Stop()
@@ -683,7 +722,7 @@ func (h *acpHandle) clearBindingState(conn *acpConn) {
 	h.mu.Unlock()
 }
 
-func (h *acpHandle) ensureSession(ctx context.Context, repairModel, allowPoisonRebuild bool) (*acpConn, string, error) {
+func (h *acpHandle) ensureSession(ctx context.Context, repairModel bool) (*acpConn, string, error) {
 	h.mu.Lock()
 	curConn := h.conn
 	_, curQuarantined := h.quarantinedConns[curConn]
@@ -942,8 +981,8 @@ func (h *acpHandle) ensureSession(ctx context.Context, repairModel, allowPoisonR
 		h.pool.SetTierName(tierName)
 	}
 
-	cfgRes := applyACPSessionConfig(ctx, conn, sessionID, meta, reqCopy.Model, reqCopy.ThinkingLevel, repairModel)
-	if cfgRes.poisonedModelCache && allowPoisonRebuild {
+	cfgRes := applyACPSessionConfig(ctx, conn, sessionID, meta, reqCopy.Model, reqCopy.ThinkingLevel, repairModel, cfg.RequireModelCatalog)
+	if cfgRes.poisonedModelCache {
 		if caps.Close && !conn.isClosed() {
 			closeCtx, cancel := context.WithTimeout(context.Background(), acpCloseSessionTimeout)
 			_ = conn.Call(closeCtx, "session/close", map[string]any{"sessionId": sessionID}, nil)
@@ -1104,7 +1143,7 @@ func isUnknownModelRPCError(err error) bool {
 	return strings.Contains(lower, "unknown model") || strings.Contains(lower, "model not found")
 }
 
-func applyACPSessionConfig(ctx context.Context, conn *acpConn, sessionID string, meta acpSessionMetaResult, model, thinking string, repairModel bool) acpSessionConfigResult {
+func applyACPSessionConfig(ctx context.Context, conn *acpConn, sessionID string, meta acpSessionMetaResult, model, thinking string, repairModel, requireModelCatalog bool) acpSessionConfigResult {
 	model = strings.TrimSpace(model)
 	thinking = strings.TrimSpace(thinking)
 	res := acpSessionConfigResult{
@@ -1124,10 +1163,19 @@ func applyACPSessionConfig(ctx context.Context, conn *acpConn, sessionID string,
 		}
 	}
 
-	// When repairing a cold-resumed session whose default model failed executor construction
-	// (e.g. stale MODEL_PLACEHOLDER_* key) and caller left model empty, explicitly bind the
-	// first valid advertised model so ACP rebuilds a clean executor.
-	if model == "" && (repairModel || isPlaceholderModelID(res.effectiveModel)) {
+	// For drivers that always hydrate a model catalog at startup (e.g. agy acp), receiving
+	// zero valid models and no non-placeholder active model means the server's startup
+	// LoadCodeAssist / FetchAvailableModels failed and negative-cached an empty catalog.
+	// Signal immediate pre-prompt eviction and rebuild even when caller left model empty.
+	if requireModelCatalog && !res.hasValidModels && (res.effectiveModel == "" || isPlaceholderModelID(res.effectiveModel)) {
+		res.poisonedModelCache = true
+		return res
+	}
+
+	// When the session has no active model (e.g. resuming a conversation created during a
+	// prior outage) or holds a stale placeholder key, or when repairing after an executor
+	// failure, explicitly bind the first valid advertised model so ACP constructs a clean executor.
+	if model == "" && (repairModel || res.effectiveModel == "" || isPlaceholderModelID(res.effectiveModel)) {
 		model = firstValid
 	}
 

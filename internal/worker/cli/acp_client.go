@@ -41,6 +41,12 @@ type ACPConfig struct {
 	// process after this idle period between turns (transparently resuming via session/resume
 	// on the next turn).
 	IdleTimeout time.Duration
+	// RequireModelCatalog, when true, treats an ACP session whose session/new or
+	// session/resume response advertises zero valid models and no non-placeholder current
+	// model as a poisoned/unhydrated server process (e.g. agy acp after a transient
+	// LoadCodeAssist/FetchAvailableModels network EOF). Axon evicts and rebuilds the
+	// process pre-prompt instead of sending session/prompt into a broken executor.
+	RequireModelCatalog bool
 }
 
 // ACPDriver is an optional Driver extension for CLIs that expose a standard Agent Client Protocol

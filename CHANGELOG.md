@@ -2,6 +2,13 @@
 
 All notable changes to **Axon** are documented in this file.
 
+## [v0.1.10] - 2026-12-26
+
+- Harden ACP unhydrated model-catalog recovery under flaky proxy/network conditions:
+  - Add `ACPConfig.RequireModelCatalog` (enabled in `AgyDriver.BuildACPConfig`) so `applyACPSessionConfig` detects an empty/placeholder model catalog pre-prompt even when no explicit model is requested, evicting poisoned processes before sending `session/prompt` or persisting a broken `native_session_id`.
+  - Proactively bind the first valid advertised model in `applyACPSessionConfig` whenever `currentModelId` is empty so conversations created during a prior outage recover immediately on the first healthy turn.
+  - Expand poisoned-catalog rebuild budget to 4 attempts (`acpMaxPoisonRebuildTries = 4`) with bounded exponential backoff (`500ms -> 1s -> 2s`) while keeping healthy-catalog executor failures capped at 1 retry, and surface actionable proxy/upstream network timeout (EOF) guidance when all attempts fail.
+
 ## [v0.1.9] - 2026-12-25
 
 - SuperAgent v3 memory, recall, and autonomous triage architecture:

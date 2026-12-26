@@ -79,12 +79,13 @@ func (d *AgyDriver) BuildTurn(req worker.StartWorkerReq, nativeSessionID, prompt
 // IdleTimeout automatically reclaims idle processes (resuming seamlessly via session/resume).
 func (d *AgyDriver) BuildACPConfig(req worker.StartWorkerReq) ACPConfig {
 	return ACPConfig{
-		Command:      d.Binary,
-		Args:         []string{"acp", "--dangerously-skip-permissions"},
-		Workdir:      resolveExistingDir(req.Workdir),
-		AutoApprove:  true,
-		SharedDaemon: false,
-		IdleTimeout:  defaultAgyACPIdleTimeout,
+		Command:             d.Binary,
+		Args:                []string{"acp", "--dangerously-skip-permissions"},
+		Workdir:             resolveExistingDir(req.Workdir),
+		AutoApprove:         true,
+		SharedDaemon:        false,
+		IdleTimeout:         defaultAgyACPIdleTimeout,
+		RequireModelCatalog: true,
 	}
 }
 
