@@ -41,34 +41,34 @@ type Options struct {
 }
 
 type runtimeSlot struct {
-	batchCheckMu          sync.Mutex
-	awaitingCallback      bool
-	batchNoticeMu         sync.Mutex
-	delegationMu          sync.Mutex
-	callbackID            string
-	mu                    sync.Mutex
-	log                   *core.EventLog
-	handle                worker.WorkerHandle
-	adapter               string
-	handoff               string
-	running               bool
-	dispatching           bool
-	activeRequestID       string
-	activeTurnStartSeq    uint64
-	activeTurnOrigin      string
-	turnGeneration        uint64
-	stoppedTurnGeneration uint64
-	syncWaiters           map[uint64][]*syncWaiterEntry
-	phase                 string
-	activeTool            string
-	startedAt             time.Time
-	firstTokenAt          time.Time
-	lastActivity          time.Time
-	stalled               bool
-	stallAlerts           int
-	stallAlertAt          time.Time
-	stallDiagnosis        string
-	stopRequested         bool
+	batchCheckMu           sync.Mutex
+	awaitingCallback       bool
+	batchNoticeMu          sync.Mutex
+	delegationMu           sync.Mutex
+	callbackID             string
+	mu                     sync.Mutex
+	log                    *core.EventLog
+	handle                 worker.WorkerHandle
+	adapter                string
+	handoff                string
+	running                bool
+	dispatching            bool
+	activeRequestID        string
+	activeTurnStartSeq     uint64
+	activeTurnOrigin       string
+	turnGeneration         uint64
+	stoppedTurnGeneration  uint64
+	syncWaiters            map[uint64][]*syncWaiterEntry
+	phase                  string
+	activeTool             string
+	startedAt              time.Time
+	firstTokenAt           time.Time
+	lastActivity           time.Time
+	stalled                bool
+	stallAlerts            int
+	stallAlertAt           time.Time
+	stallDiagnosis         string
+	stopRequested          bool
 	rolloverInProgress     bool
 	activeBatchID          string
 	injectedKeys           map[string]bool
@@ -120,22 +120,22 @@ type Manager struct {
 	vault           *onecontext.Vault
 	importers       *importer.Registry
 
-	mu               sync.RWMutex
-	adapters         map[string]worker.WorkerAdapter
-	slots            map[string]*runtimeSlot
+	mu                sync.RWMutex
+	adapters          map[string]worker.WorkerAdapter
+	slots             map[string]*runtimeSlot
 	embedder          Embedder
 	recallJudgeRunner func(ctx context.Context, prompt string) (string, error)
 	dreamNotifier     DreamNotifier
-	watchdogNotifier WatchdogNotifier
-	todoNotifier     TodoReminderNotifier
-	skillWriter      SkillWriter
-	drainCheck       func() bool
-	canaryBusyCheck  func() bool
-	nodeHub          *nodemesh.Hub
-	nodeSyncStatus   map[string]core.NodeSyncStatus
-	localServerAddr  string
-	bootID           string
-	recovering       atomic.Bool
+	watchdogNotifier  WatchdogNotifier
+	todoNotifier      TodoReminderNotifier
+	skillWriter       SkillWriter
+	drainCheck        func() bool
+	canaryBusyCheck   func() bool
+	nodeHub           *nodemesh.Hub
+	nodeSyncStatus    map[string]core.NodeSyncStatus
+	localServerAddr   string
+	bootID            string
+	recovering        atomic.Bool
 
 	routingPolicyMu sync.Mutex
 	superInitMu     sync.Mutex
