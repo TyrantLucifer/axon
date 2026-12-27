@@ -241,6 +241,26 @@ export interface TurnIndexItem {
   timestamp: string;
 }
 
+export interface AskQuestionOption {
+  label: string;
+  rawLabel: string;
+  description?: string;
+  recommended?: boolean;
+}
+
+export interface AskQuestionItem {
+  question: string;
+  header?: string;
+  options: AskQuestionOption[];
+  multiSelect: boolean;
+}
+
+export interface AskQuestionSelection {
+  selectedIndices: number[];
+  useOther: boolean;
+  otherText: string;
+}
+
 export interface SessionEventsResponse {
   events?: CanonicalEvent[];
   runtime?: SessionRuntimeState;

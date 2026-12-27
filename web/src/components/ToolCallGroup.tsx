@@ -11,6 +11,7 @@ import {
   FileEdit,
   FileText,
   Globe,
+  HelpCircle,
   Loader2,
   Play,
   Search,
@@ -77,6 +78,7 @@ function inferCategory(tool: string, explicit?: string): { category: string; tit
       search: "搜索代码",
       web: "联网检索",
       mcp: "调用 MCP",
+      question: "向用户确认",
       other: "调用工具",
     };
     return { category: explicit, title: titles[explicit] || "调用工具" };
@@ -99,6 +101,9 @@ function inferCategory(tool: string, explicit?: string): { category: string; tit
   }
   if (lower.includes("mcp") || lower.startsWith("memory_")) {
     return { category: "mcp", title: "调用 MCP" };
+  }
+  if (lower === "ask_question" || lower === "ask_user_question" || lower === "askuserquestion" || lower === "request_user_input") {
+    return { category: "question", title: "向用户确认" };
   }
   return { category: "other", title: "调用工具" };
 }
@@ -241,6 +246,8 @@ function CategoryIcon({ category, size = 13 }: { category: string; size?: number
       return <Globe size={size} />;
     case "mcp":
       return <Cpu size={size} />;
+    case "question":
+      return <HelpCircle size={size} />;
     default:
       return <Wrench size={size} />;
   }
@@ -258,6 +265,7 @@ function buildBreakdown(steps: MergedStep[]): string {
     ["search", (n) => `搜索 ${n} 次`],
     ["web", (n) => `检索 ${n} 次`],
     ["mcp", (n) => `调用 MCP ${n} 次`],
+    ["question", (n) => `确认问题 ${n} 次`],
     ["other", (n) => `其他 ${n} 次`],
   ];
   const parts: string[] = [];

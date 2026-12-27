@@ -31,6 +31,7 @@ import {
   buildTimelineIncremental,
   type TimelineBuildState,
 } from "../utils/timeline";
+import { AskQuestionCard } from "./AskQuestionCard";
 import { MarkdownBody } from "./MarkdownBody";
 import { MediaBlock } from "./MediaBlock";
 import {
@@ -531,6 +532,18 @@ export function SubagentInspectorDrawer({
                       title={block.title}
                       prompt={block.prompt}
                       worker={block.worker}
+                    />
+                  </div>
+                );
+              }
+              if (block.kind === "question") {
+                return (
+                  <div key={block.key} className="subagent-drawer-tools-block">
+                    <AskQuestionCard
+                      questions={block.questions}
+                      answered={block.answered}
+                      answerText={block.answerText}
+                      readOnly
                     />
                   </div>
                 );

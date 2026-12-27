@@ -339,6 +339,60 @@ func (s *Surface) HandleCardAction(ctx context.Context, ev lark.CardActionEvent)
 		}
 		return &lark.CardActionResult{ToastType: "success", ToastText: "已发送停止指令"}
 
+	case "ask_question_reply":
+		sid, _ := ev.Value["session_id"].(string)
+		if sid == "" {
+			sid = activeID
+		}
+		answer, _ := ev.Value["answer"].(string)
+		answer = strings.TrimSpace(answer)
+		if sid == "" || answer == "" {
+			return &lark.CardActionResult{ToastType: "warning", ToastText: "无效的问答选项或会话"}
+		}
+		cardKey := strings.TrimSpace(ev.MessageID)
+		s.mu.Lock()
+		if cardKey != "" {
+			if s.answeredAskCards == nil {
+				s.answeredAskCards = make(map[string]time.Time)
+			}
+			if _, already := s.answeredAskCards[cardKey]; already {
+				s.mu.Unlock()
+				return &lark.CardActionResult{ToastType: "info", ToastText: "此提问卡片已提交过回答"}
+			}
+			s.answeredAskCards[cardKey] = time.Now()
+			if len(s.answeredAskCards) > 256 {
+				cutoff := time.Now().Add(-24 * time.Hour)
+				for k, ts := range s.answeredAskCards {
+					if ts.Before(cutoff) {
+						delete(s.answeredAskCards, k)
+					}
+				}
+			}
+		}
+		if s.sessionToMsg[sid] == "" && ev.MessageID != "" {
+			s.sessionToMsg[sid] = ev.MessageID
+		}
+		s.mu.Unlock()
+
+		s.inFlightOps.Add(1)
+		go func(sessionID, replyText, msgID string) {
+			defer s.inFlightOps.Add(-1)
+			if _, err := s.ctrl.SendPromptWithMode(context.Background(), sessionID, "feishu", replyText, "auto"); err != nil {
+				if msgID != "" {
+					s.mu.Lock()
+					delete(s.answeredAskCards, msgID)
+					s.mu.Unlock()
+				}
+				if s.client != nil && msgID != "" {
+					_, _ = s.client.ReplyText(context.Background(), "bot", msgID, "⚠️ 提交回答失败："+err.Error()+"（可重新点击或直接回复）", false)
+				}
+			}
+		}(sid, answer, cardKey)
+		return &lark.CardActionResult{
+			ToastType: "success",
+			ToastText: "已提交回答，正在继续执行...",
+		}
+
 	case "watchdog_retry":
 		sid, _ := ev.Value["session_id"].(string)
 		if sid == "" {

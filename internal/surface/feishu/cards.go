@@ -48,35 +48,37 @@ func normalizePublicGroupTraceMode(mode string) string {
 }
 
 type liveTurnState struct {
-	SessionID       string
-	SessionTitle    string
-	WorkerName      string
-	ModelName       string
-	CardMsgID       string
-	MirrorCardMsgID string
-	PublicMode      bool
-	PublicTraceMode string
-	PublicBaseURL   string
-	ChatID          string
-	ReplyToMsgID    string
-	InTopic         bool
-	IsDM            bool
-	HasRepo         bool
-	StartedAt       time.Time
-	FinishedAt      time.Time
-	Status          string // running | completed | interrupted | error
-	PhaseText       string
-	Steps           []turnToolStep
-	Images          []turnMediaImage
-	AnswerBuf       strings.Builder
-	NoticeText      string
-	AutoTarget      *autoReplyTarget
-	SpawnedBatch    bool
-	Notified        bool
-	Dirty           bool
-	LastPatchAt     time.Time
-	LastActivityAt  time.Time
-	TurnUsage       core.TokenUsage
+	SessionID         string
+	SessionTitle      string
+	WorkerName        string
+	ModelName         string
+	CardMsgID         string
+	MirrorCardMsgID   string
+	PublicMode        bool
+	PublicTraceMode   string
+	PublicBaseURL     string
+	ChatID            string
+	ReplyToMsgID      string
+	InTopic           bool
+	IsDM              bool
+	HasRepo           bool
+	StartedAt         time.Time
+	FinishedAt        time.Time
+	Status            string // running | completed | interrupted | error
+	PhaseText         string
+	Steps             []turnToolStep
+	Images            []turnMediaImage
+	AskQuestions      []askQuestionItem
+	AskQuestionCallID string
+	AnswerBuf         strings.Builder
+	NoticeText        string
+	AutoTarget        *autoReplyTarget
+	SpawnedBatch      bool
+	Notified          bool
+	Dirty             bool
+	LastPatchAt       time.Time
+	LastActivityAt    time.Time
+	TurnUsage         core.TokenUsage
 }
 
 // formatHumanDuration formats a duration with automatic unit scaling:
@@ -409,6 +411,9 @@ func buildLiveTurnCard(st *liveTurnState) map[string]any {
 
 	// 2. Main streaming / final Markdown response (with GFM tables converted to native Card 2.0 table elements)
 	answer := strings.TrimSpace(st.AnswerBuf.String())
+	if answer == "" && st.Status == "completed" && len(st.AskQuestions) > 0 {
+		answer = renderFeishuAskQuestionsMarkdown(st.AskQuestions)
+	}
 	if answer == "" {
 		if st.Status == "running" {
 			answer = "*正在思考并生成回复，请稍候...*"
@@ -462,6 +467,21 @@ func buildLiveTurnCard(st *liveTurnState) map[string]any {
 	}
 
 	if !st.PublicMode {
+		// 2c. Quick interactive reply buttons for structured `ask_question` prompts (completed turns only).
+		if st.Status == "completed" && len(st.AskQuestions) > 0 {
+			if qBtns, qHint := buildAskQuestionQuickButtons(st.SessionID, st.AskQuestions); len(qBtns) > 0 || qHint != "" {
+				if len(qBtns) > 0 {
+					elements = append(elements, cardButtonRow(qBtns...))
+				}
+				if qHint != "" {
+					elements = append(elements, map[string]any{
+						"tag":     "markdown",
+						"content": fmt.Sprintf("<font color='grey'>%s</font>", qHint),
+					})
+				}
+			}
+		}
+
 		elements = append(elements, map[string]any{"tag": "hr"})
 
 		// 3. Slim, action-oriented controls (Topic mode eliminates repetitive session-switch clutter)
@@ -1691,9 +1711,218 @@ func stepCategoryIcon(cat string) string {
 		return "🔍"
 	case "mcp":
 		return "🔌"
+	case "question":
+		return "❓"
 	default:
 		return "🔧"
 	}
+}
+
+type askQuestionOption struct {
+	Label       string
+	Recommended bool
+}
+
+type askQuestionItem struct {
+	Question    string
+	Options     []askQuestionOption
+	MultiSelect bool
+}
+
+func isFeishuAskQuestionTool(tool string) bool {
+	switch strings.ToLower(strings.TrimSpace(tool)) {
+	case "ask_question", "ask_user_question", "askuserquestion", "request_user_input":
+		return true
+	default:
+		return false
+	}
+}
+
+func stripRecommendedMarker(raw string) (label string, recommended bool) {
+	s := strings.TrimSpace(raw)
+	for _, prefix := range []string{"(Recommended)", "(recommended)", "[Recommended]", "[recommended]", "（推荐）", "(推荐)"} {
+		if strings.HasPrefix(s, prefix) {
+			s = strings.TrimSpace(strings.TrimPrefix(s, prefix))
+			recommended = true
+			break
+		}
+	}
+	for _, suffix := range []string{"(Recommended)", "(recommended)", "[Recommended]", "[recommended]", "（推荐）", "(推荐)"} {
+		if strings.HasSuffix(s, suffix) {
+			s = strings.TrimSpace(strings.TrimSuffix(s, suffix))
+			recommended = true
+			break
+		}
+	}
+	if s == "" {
+		s = strings.TrimSpace(raw)
+	}
+	return s, recommended
+}
+
+func parseFeishuAskQuestions(tool string, args map[string]any) []askQuestionItem {
+	if !isFeishuAskQuestionTool(tool) || args == nil {
+		return nil
+	}
+	rawQs, ok := args["questions"].([]any)
+	if !ok || len(rawQs) == 0 {
+		return nil
+	}
+	var out []askQuestionItem
+	for _, rawItem := range rawQs {
+		m, ok := rawItem.(map[string]any)
+		if !ok {
+			continue
+		}
+		qText := ""
+		for _, k := range []string{"question", "prompt", "text", "title"} {
+			if s, ok := m[k].(string); ok && strings.TrimSpace(s) != "" {
+				qText = strings.TrimSpace(s)
+				break
+			}
+		}
+		if qText == "" {
+			continue
+		}
+		rawOpts, ok := m["options"].([]any)
+		if !ok {
+			rawOpts, _ = m["choices"].([]any)
+		}
+		var opts []askQuestionOption
+		for _, ro := range rawOpts {
+			switch v := ro.(type) {
+			case string:
+				if lbl, rec := stripRecommendedMarker(v); lbl != "" {
+					opts = append(opts, askQuestionOption{Label: lbl, Recommended: rec})
+				}
+			case map[string]any:
+				rawLbl := ""
+				for _, k := range []string{"label", "text", "title", "value", "name"} {
+					if s, ok := v[k].(string); ok && strings.TrimSpace(s) != "" {
+						rawLbl = strings.TrimSpace(s)
+						break
+					}
+				}
+				if rawLbl == "" {
+					continue
+				}
+				lbl, rec := stripRecommendedMarker(rawLbl)
+				if b, ok := v["recommended"].(bool); ok && b {
+					rec = true
+				}
+				if b, ok := v["is_recommended"].(bool); ok && b {
+					rec = true
+				}
+				opts = append(opts, askQuestionOption{Label: lbl, Recommended: rec})
+			}
+		}
+		if len(opts) == 0 {
+			continue
+		}
+		multi := false
+		for _, k := range []string{"is_multi_select", "multiSelect", "multi_select"} {
+			if b, ok := m[k].(bool); ok && b {
+				multi = true
+				break
+			}
+		}
+		out = append(out, askQuestionItem{
+			Question:    qText,
+			Options:     opts,
+			MultiSelect: multi,
+		})
+	}
+	return out
+}
+
+func renderFeishuAskQuestionsMarkdown(questions []askQuestionItem) string {
+	var b strings.Builder
+	for i, q := range questions {
+		if i > 0 {
+			b.WriteString("\n\n")
+		}
+		if len(questions) > 1 {
+			fmt.Fprintf(&b, "**%d. %s**", i+1, q.Question)
+		} else {
+			fmt.Fprintf(&b, "**%s**", q.Question)
+		}
+		if q.MultiSelect {
+			b.WriteString("（多选）")
+		}
+		for oi, opt := range q.Options {
+			rec := ""
+			if opt.Recommended {
+				rec = " *(推荐)*"
+			}
+			fmt.Fprintf(&b, "\n- [%d] %s%s", oi+1, opt.Label, rec)
+		}
+	}
+	return b.String()
+}
+
+func buildAskQuestionQuickButtons(sessionID string, questions []askQuestionItem) ([]map[string]any, string) {
+	if len(questions) == 0 {
+		return nil, ""
+	}
+	if len(questions) == 1 && !questions[0].MultiSelect && len(questions[0].Options) > 0 && len(questions[0].Options) <= 4 {
+		q := questions[0]
+		btns := make([]map[string]any, 0, len(q.Options))
+		for i, opt := range q.Options {
+			btnType := "default"
+			if opt.Recommended {
+				btnType = "primary"
+			}
+			btnLabel := fmt.Sprintf("[%d] %s", i+1, truncateStr(opt.Label, 20))
+			answer := fmt.Sprintf("[%d] %s", i+1, truncateStr(opt.Label, 180))
+			btns = append(btns, cardButton(btnLabel, btnType, map[string]any{
+				"action":     "ask_question_reply",
+				"session_id": sessionID,
+				"answer":     answer,
+			}))
+		}
+		return btns, "💡 点击上方按钮直接选择，或直接回复自定义内容"
+	}
+
+	// For multi-question prompts (or multi-select single question), offer a one-click "Adopt All Recommended"
+	// button when every question has at least one recommended option.
+	var recLines []string
+	allHaveRec := true
+	for i, q := range questions {
+		var recChoices []string
+		for oi, opt := range q.Options {
+			if !opt.Recommended {
+				continue
+			}
+			recChoices = append(recChoices, fmt.Sprintf("[%d] %s", oi+1, truncateStr(opt.Label, 80)))
+			if !q.MultiSelect {
+				break
+			}
+		}
+		if len(recChoices) == 0 {
+			allHaveRec = false
+			break
+		}
+		if len(questions) == 1 {
+			recLines = append(recLines, strings.Join(recChoices, "；"))
+		} else {
+			recLines = append(recLines, fmt.Sprintf("%d. %s → %s", i+1, truncateStr(q.Question, 48), strings.Join(recChoices, "；")))
+		}
+	}
+	if allHaveRec && len(recLines) > 0 {
+		answer := truncateStr(strings.Join(recLines, "\n"), 600)
+		btnLabel := "✅ 全部采用推荐方案"
+		if len(questions) == 1 {
+			btnLabel = "✅ 采用推荐选项"
+		}
+		return []map[string]any{
+			cardButton(btnLabel, "primary", map[string]any{
+				"action":     "ask_question_reply",
+				"session_id": sessionID,
+				"answer":     answer,
+			}),
+		}, "💡 可一键采用推荐项，或直接回复序号/自定义内容"
+	}
+	return nil, "💡 请直接回复你的选择（如：1选1，2选2）或自定义内容"
 }
 
 func truncateStr(s string, maxRunes int) string {

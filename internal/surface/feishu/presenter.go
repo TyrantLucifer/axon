@@ -1060,7 +1060,13 @@ func (s *Surface) handleInteractiveTurnEvent(
 		if ev.Worker != "" {
 			turn.WorkerName = ev.Worker
 		}
+		toolName, _ := m["tool"].(string)
+		argsMap, _ := m["args"].(map[string]any)
 		callID, _ := m["call_id"].(string)
+		if qs := parseFeishuAskQuestions(toolName, argsMap); len(qs) > 0 {
+			turn.AskQuestions = qs
+			turn.AskQuestionCallID = callID
+		}
 		cat, _ := m["category"].(string)
 		title, _ := m["title"].(string)
 		if title == "" {
@@ -1115,6 +1121,14 @@ func (s *Surface) handleInteractiveTurnEvent(
 		durMs := int64(intFromAny(m["duration_ms"]))
 		if exitCode != 0 {
 			status = "error"
+		}
+		isPartial, _ := m["is_partial"].(bool)
+		stLow := strings.ToLower(strings.TrimSpace(status))
+		if toolName, _ := m["tool"].(string); isFeishuAskQuestionTool(toolName) &&
+			(turn.AskQuestionCallID == "" || callID == "" || callID == turn.AskQuestionCallID) &&
+			!isPartial && stLow != "running" && stLow != "in_progress" && stLow != "pending" && stLow != "error" && stLow != "failed" && stLow != "cancelled" && stLow != "canceled" {
+			turn.AskQuestions = nil
+			turn.AskQuestionCallID = ""
 		}
 		matched := false
 		for i := len(turn.Steps) - 1; i >= 0; i-- {
@@ -1240,6 +1254,11 @@ func (s *Surface) handleInteractiveTurnEvent(
 			}
 			turn.Status = "completed"
 			turn.FinishedAt = time.Now()
+			for i := range turn.Steps {
+				if turn.Steps[i].Category == "question" && turn.Steps[i].Status == "running" {
+					turn.Steps[i].Status = "completed"
+				}
+			}
 			turn.Dirty = true
 			autoTgt := turn.AutoTarget
 			spawnedBatch := turn.SpawnedBatch

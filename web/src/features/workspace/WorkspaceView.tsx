@@ -49,6 +49,7 @@ import {
   Zap,
 } from "lucide-react";
 import { api, apiFetch } from "../../api/client";
+import { AskQuestionCard } from "../../components/AskQuestionCard";
 import { AxonLogo } from "../../components/AxonLogo";
 import {
   ConversationTurnRail,
@@ -1935,6 +1936,88 @@ export function WorkspaceView({
     [refreshSuperOverview, isSuperSession, selectedSessionId, refreshSuperMissions]
   );
 
+  const handleSubmitQuestionAnswer = useCallback(
+    async (answerText: string) => {
+      const text = answerText.trim();
+      if (!selectedSessionId || !text) return;
+      const sessionId = selectedSessionId;
+      const gen = sessionGenRef.current;
+
+      let evalRes: RoutingEvalResult | null = null;
+      try {
+        evalRes = await api.evaluateRouting({
+          surface: "web",
+          project_id: activeSession?.project_id || undefined,
+          project_zone: activeProject?.zone || undefined,
+          current_zone: activeSession?.zone || undefined,
+          explicit_engine: activeSession?.active_worker?.adapter_name,
+          prompt_text: text,
+          available_engines:
+            workers.length > 0 ? workers.map((w) => w.name) : undefined,
+        });
+      } catch {
+        // Allow send if preflight transiently fails; backend still enforces compliance.
+      }
+      if (sessionGenRef.current !== gen) return;
+      if (evalRes) {
+        setZoneGuardResult(evalRes);
+        if (evalRes.guard_action === "block") {
+          throw new Error(
+            evalRes.guard_message ||
+              "当前引擎已被合规护栏拦截，请先切换为合规引擎后再提交"
+          );
+        }
+      }
+
+      const sendMode: "auto" | "queue" = turnRunning ? "queue" : "auto";
+      const prevRuntimeSnapshot = runtime;
+      const setOptimisticRunning = !turnRunning && !runtime.running;
+      if (setOptimisticRunning) {
+        setRuntime((prev) => ({
+          ...prev,
+          running: true,
+          phase: "thinking",
+          started_at: new Date().toISOString(),
+        }));
+      }
+
+      try {
+        await apiFetch(
+          `/api/v1/sessions/${encodeURIComponent(sessionId)}/prompt`,
+          {
+            method: "POST",
+            body: JSON.stringify({
+              text,
+              surface: "web",
+              mode: sendMode,
+            }),
+          }
+        );
+        if (hasMoreAfterRef.current && sessionGenRef.current === gen) {
+          void handleJumpToBottom();
+        }
+        if (sessionGenRef.current === gen) {
+          flashToast(turnRunning ? "回答已加入执行队列" : "已提交回答");
+        }
+      } catch (err) {
+        if (setOptimisticRunning && sessionGenRef.current === gen) {
+          setRuntime(prevRuntimeSnapshot);
+        }
+        throw err;
+      }
+    },
+    [
+      selectedSessionId,
+      activeSession,
+      activeProject?.zone,
+      workers,
+      turnRunning,
+      runtime,
+      handleJumpToBottom,
+      flashToast,
+    ]
+  );
+
   const handleDismissAllDecisions = useCallback(async () => {
     if (!selectedSessionId) return;
     await apiFetch(
@@ -3708,6 +3791,23 @@ export function WorkspaceView({
                                   composerRef.current?.focus();
                                 }}
                                 onDismiss={handleDismissDecision}
+                              />
+                            </div>
+                          );
+                        }
+
+                        if (block.kind === "question") {
+                          return (
+                            <div
+                              key={block.key}
+                              className="bubble-row question"
+                            >
+                              <AskQuestionCard
+                                questions={block.questions}
+                                answered={block.answered}
+                                answerText={block.answerText}
+                                turnRunning={turnRunning}
+                                onSubmit={handleSubmitQuestionAnswer}
                               />
                             </div>
                           );

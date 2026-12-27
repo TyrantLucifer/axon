@@ -243,6 +243,7 @@ type Surface struct {
 	lastCumulativeUsage    map[string]cumulativeUsageSnapshot // session_id -> last cumulative usage watermark for agy/codex
 	externalTurns          map[string]*externalTurnState      // session_id -> non-Feishu (Web/CLI) active turns tracked for DM completion receipts
 	recentFinished         []completedTaskRecord              // most recent completed/errored/interrupted turns for Task Board
+	answeredAskCards       map[string]time.Time               // feishu card message_id -> answered timestamp (double-click guard)
 	cmdReg                 *command.Registry
 }
 
@@ -263,6 +264,7 @@ func NewSurface(client Messenger, ownerOpenID string) *Surface {
 		sessionReply:         make(map[string]feishuSessionReplyCtx),
 		pendingQueued:        make(map[string][]pendingQueuedCard),
 		deltaBuf:             make(map[string]*strings.Builder),
+		answeredAskCards:     make(map[string]time.Time),
 		activeTurns:          make(map[string]*liveTurnState),
 		decisionCardMsg:      make(map[string]string),
 		decisionCardTargets:  make(map[string]decisionCardTarget),

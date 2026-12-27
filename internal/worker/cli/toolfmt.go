@@ -25,9 +25,62 @@ type ToolEventData struct {
 	IsPartial  bool           `json:"is_partial,omitempty"`
 }
 
+func isAskQuestionToolName(lower string) bool {
+	switch lower {
+	case "ask_question", "ask_user_question", "askuserquestion", "request_user_input":
+		return true
+	default:
+		return false
+	}
+}
+
+func isGenericQuestionSummary(summary, toolName string) bool {
+	s := strings.ToLower(strings.TrimSpace(summary))
+	if s == "" {
+		return true
+	}
+	t := strings.ToLower(strings.TrimSpace(toolName))
+	return s == t || s == "run "+t || s == "call "+t || s == "调用工具"
+}
+
+func summarizeAskQuestionArgs(args map[string]any) string {
+	if args == nil {
+		return ""
+	}
+	rawQs, ok := args["questions"].([]any)
+	if !ok || len(rawQs) == 0 {
+		return ""
+	}
+	var firstQ string
+	count := 0
+	for _, item := range rawQs {
+		m, ok := item.(map[string]any)
+		if !ok {
+			continue
+		}
+		q := firstStringArg(m, "question", "prompt", "text", "title")
+		if q == "" {
+			continue
+		}
+		count++
+		if firstQ == "" {
+			firstQ = strings.ReplaceAll(q, "\n", " ")
+		}
+	}
+	if count == 0 {
+		return ""
+	}
+	if count == 1 {
+		return truncateMsg(firstQ, 100)
+	}
+	return fmt.Sprintf("%d 个待确认问题 · %s", count, truncateMsg(firstQ, 80))
+}
+
 func classifyTool(toolName string) (category, title string) {
 	lower := strings.ToLower(strings.TrimSpace(toolName))
 	switch {
+	case isAskQuestionToolName(lower):
+		return "question", "向用户确认"
 	case lower == "bash" || lower == "shell" || lower == "command_execution" || lower == "run_command" || lower == "exec_command" || lower == "terminal" || strings.Contains(lower, "bash") || strings.Contains(lower, "shell"):
 		return "shell", "执行命令"
 	case lower == "read" || lower == "read_file" || lower == "view_file" || lower == "view_file_outline" || lower == "view_code_item" || lower == "cat":
@@ -58,6 +111,11 @@ func buildToolCallPayload(callID, toolName string, args map[string]any, command,
 	}
 	if path == "" && args != nil {
 		path = firstStringArg(args, "path", "file_path", "filePath", "Path", "TargetFile", "AbsolutePath", "SearchPath", "DirectoryPath")
+	}
+	if cat == "question" && isGenericQuestionSummary(summary, toolName) {
+		if qSummary := summarizeAskQuestionArgs(args); qSummary != "" {
+			summary = qSummary
+		}
 	}
 	if summary == "" {
 		switch {

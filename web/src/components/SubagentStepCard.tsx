@@ -29,6 +29,7 @@ import {
   shortSubagentModel,
 } from "../utils/subagent";
 import { buildTimeline } from "../utils/timeline";
+import { AskQuestionCard } from "./AskQuestionCard";
 import { MarkdownBody } from "./MarkdownBody";
 import { ToolCallGroup } from "./ToolCallGroup";
 
@@ -433,6 +434,17 @@ export const SubagentStepCard = React.memo(function SubagentStepCard({
                         onRunCommand={onRunCommand}
                       />
                     </div>
+                  );
+                }
+                if (block.kind === "question") {
+                  return (
+                    <AskQuestionCard
+                      key={block.key}
+                      questions={block.questions}
+                      answered={block.answered}
+                      answerText={block.answerText}
+                      readOnly
+                    />
                   );
                 }
                 if (block.kind === "notice") {

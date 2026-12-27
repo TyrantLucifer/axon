@@ -1,4 +1,4 @@
-import type { ChatAttachment, DecisionCard, Session, SubagentRun } from "../types";
+import type { AskQuestionItem, ChatAttachment, DecisionCard, Session, SubagentRun } from "../types";
 import type { ToolCallItem } from "../components/ToolCallGroup";
 import {
   SUBAGENT_STATUS_LABELS,
@@ -52,6 +52,17 @@ export type TimelineBlock =
       delegationStatus?: string;
     }
   | { key: string; kind: "decision"; card: DecisionCard; seq: number }
+  | {
+      key: string;
+      kind: "question";
+      callId?: string;
+      tool: string;
+      worker: string;
+      seq: number;
+      questions: AskQuestionItem[];
+      answered: boolean;
+      answerText?: string;
+    }
   | { key: string; kind: "subagent"; run: SubagentRun; seq: number };
 
 export interface ExportSessionOptions {
@@ -233,6 +244,27 @@ export function buildSessionMarkdown(opts: ExportSessionOptions): string {
         lines.push(`> 已选择：${c.picked_option}${c.picked_note ? `（${c.picked_note}）` : ""}`);
       } else if (c.picked_note) {
         lines.push(`> 补充回复：${c.picked_note}`);
+      }
+      lines.push("");
+      continue;
+    }
+
+    if (block.kind === "question") {
+      lines.push(`> **❓ 待确认问题**（共 ${block.questions.length} 题${block.answered ? " · 已作答" : ""}）`);
+      for (let qi = 0; qi < block.questions.length; qi++) {
+        const q = block.questions[qi];
+        const prefix = block.questions.length > 1 ? `${qi + 1}. ` : "";
+        const modeTag = q.multiSelect ? "（多选）" : "";
+        lines.push(`> **${prefix}${q.question}**${modeTag}`);
+        for (let oi = 0; oi < q.options.length; oi++) {
+          const opt = q.options[oi];
+          const rec = opt.recommended ? "（推荐）" : "";
+          const desc = opt.description ? ` — ${opt.description}` : "";
+          lines.push(`> - [${oi + 1}] ${opt.label}${rec}${desc}`);
+        }
+      }
+      if (block.answered && block.answerText) {
+        lines.push(`> 已回答：${block.answerText.replace(/\n/g, " / ")}`);
       }
       lines.push("");
       continue;
@@ -635,6 +667,8 @@ export async function exportSessionPDF(opts: ExportPDFOptions): Promise<boolean>
     ".notice-line",
     ".history-load-banner",
     ".subagent-card-actions",
+    ".askq-footer",
+    ".askq-other-row",
   ];
   if (!includeTools) {
     removeSelectors.push(".bubble-row.tools");

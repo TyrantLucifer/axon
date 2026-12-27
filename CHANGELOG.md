@@ -2,6 +2,13 @@
 
 All notable changes to **Axon** are documented in this file.
 
+## [v0.1.12] - 2026-12-27
+
+- Adapt structured interactive question tools (`ask_question` / `AskUserQuestion` / `request_user_input`) end-to-end across CLI workers, Web UI, and Feishu:
+  - **Worker tool normalization (`internal/worker/cli`)**: Classify interactive question tools under category `question` (`向用户确认`) with concise multi-question summaries while preserving full `args.questions` payloads.
+  - **Web UI interactive `AskQuestionCard`**: Render single-select, multi-select, `(Recommended)` pills with one-click "Select Recommended" (supporting multiple recommended options on multi-select), per-question custom "Other" inputs, duplicate-submit guard while queued, contiguous chunk-safe deduplication of ACP plain-text fallback output without touching assistant prose, and automatic resolution on terminal success or user reply (retroactively works on existing sessions too).
+  - **Feishu quick-reply cards**: Render clickable option buttons on single-select questions and a one-click "Adopt All Recommended" button on multi-question/multi-select cards (strictly private/owner-only, never leaked in `PublicMode`), mark dangling `question` steps completed on turn end, and roll back double-click locks with user feedback if dispatch fails.
+
 ## [v0.1.11] - 2026-12-26
 
 - Harden Feishu `/a` auto-dispatch privacy flags, shareable conclusion cards, and rich-text formatting:
