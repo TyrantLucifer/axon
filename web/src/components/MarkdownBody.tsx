@@ -18,7 +18,11 @@ import {
 } from "lucide-react";
 import type { FileRefTarget } from "../types";
 import { highlightToHtml } from "../lib/highlight";
-import { normalizeMarkdownContent, remarkSafeHtml } from "../utils/markdown";
+import {
+  normalizeMarkdownContent,
+  remarkGfmSafeAutolinks,
+  remarkSafeHtml,
+} from "../utils/markdown";
 import { MermaidBlock } from "./MermaidBlock";
 import { buildSessionMediaUrl, detectMediaKindFromPath, MediaBlock } from "./MediaBlock";
 
@@ -291,7 +295,7 @@ function AlertBlockquote({ children }: { children?: React.ReactNode }) {
   return <blockquote>{children}</blockquote>;
 }
 
-const REMARK_PLUGINS = [remarkGfm, remarkMath, remarkSafeHtml];
+const REMARK_PLUGINS = [remarkGfm, remarkGfmSafeAutolinks, remarkMath, remarkSafeHtml];
 const REHYPE_PLUGINS = [rehypeKatex];
 
 export const MarkdownBody = React.memo(function MarkdownBody({

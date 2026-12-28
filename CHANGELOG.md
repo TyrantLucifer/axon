@@ -2,6 +2,12 @@
 
 All notable changes to **Axon** are documented in this file.
 
+## [v0.1.13] - 2026-12-28
+
+- Fix Web UI Markdown bare URL autolink parsing (`remarkGfmSafeAutolinks` in `web/src/utils/markdown.ts` & `MarkdownBody.tsx`):
+  - Stop bare `http(s)://` and `www.` autolinks cleanly before CJK punctuation, prose attached directly to ASCII domains/IDs, backtick inline code spans, quotes, and unclosed opening delimiters (`(`, `[`, `{`) instead of swallowing following text and breaking inline code/emphasis.
+  - Preserve valid Unicode URL path/query/fragment segments (after `/`, `=`, `#`), balanced URL delimiters (e.g. Wikipedia `Rust_(programming_language)`), bracketed bare URLs/emails (`[https://example.com]`, `[dev@example.com]`), explicit Markdown links, and linear-time parsing on repeated punctuation runs.
+
 ## [v0.1.12] - 2026-12-27
 
 - Adapt structured interactive question tools (`ask_question` / `AskUserQuestion` / `request_user_input`) end-to-end across CLI workers, Web UI, and Feishu:

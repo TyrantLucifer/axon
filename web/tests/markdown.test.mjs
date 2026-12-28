@@ -10,6 +10,7 @@ import {
   normalizeCJKEmphasisFlankingLine,
   normalizeMarkdownContent,
   normalizeMathDelimiters,
+  remarkGfmSafeAutolinks,
   remarkSafeHtml,
 } from "../src/utils/markdown.ts";
 
@@ -18,7 +19,7 @@ function renderMd(input) {
   return renderToStaticMarkup(
     React.createElement(
       ReactMarkdown,
-      { remarkPlugins: [remarkGfm, remarkMath, remarkSafeHtml] },
+      { remarkPlugins: [remarkGfm, remarkGfmSafeAutolinks, remarkMath, remarkSafeHtml] },
       normalized
     )
   );
@@ -28,14 +29,14 @@ test("renders <br> variants as real line breaks inside GFM tables and prose", ()
   const md = [
     "| 所在场景 | 怎么发才能继续聊 | 回复身份 |",
     "| --- | --- | --- |",
-    "| 同事群 · 有 Bot | ① 直接发消息（免 `/a`） <br>② 发 `/a <内容>` | ① Bot 无按钮隐私卡片<br>② **话题回复**回原话题 |",
+    "| 同事群 · 有 Bot | ① 直接发消息（免 `/a`） <br>② 发 `/a <内容>` | ① Bot 无按钮隐私卡片<br>② **本人身份**回原话题 |",
     "| 变体测试 | a<br/>b<br />c<BR>d | x<br><br>y |",
   ].join("\n");
 
   const html = renderMd(md);
   assert.doesNotMatch(html, /&lt;br\s*\/?&gt;/i, "should not render literal <br> text");
   assert.match(html, /免 <code>\/a<\/code>） <br\/>\n② 发 <code>\/a &lt;内容&gt;<\/code>/);
-  assert.match(html, /隐私卡片<br\/>\n② <strong>话题回复<\/strong>回原话题/);
+  assert.match(html, /隐私卡片<br\/>\n② <strong>本人身份<\/strong>回原话题/);
   assert.match(html, /a<br\/>\nb<br\/>\nc<br\/>\nd/);
   assert.match(html, /x<br\/>\n<br\/>\ny/);
 });
@@ -152,4 +153,140 @@ test("normalizeMathDelimiters skips multi-backtick code spans and fenced code bl
   const out = normalizeMathDelimiters(input);
   assert.match(out, /行内公式 \$a\+b\$ 与代码 ``\\\(not_math\\\) ` tick``/);
   assert.match(out, /```tex\n\\\[x\+y\\\]\n```/);
+});
+
+test("stops bare URL autolinks cleanly before CJK text, CJK punctuation, backticks, and unclosed delimiters", () => {
+  // Exact regression case from PR link followed by fullwidth parens and inline code
+  const prLine =
+    "- **PR 链接**：https://github.com/example/project-cli/pull/462（`feat/subset-filter` → `main`，commit `a24332cc`，版本 `0.12.233`）";
+  const prHtml = renderMd(prLine);
+  assert.match(
+    prHtml,
+    /<a href="https:\/\/github\.com\/example\/project-cli\/pull\/462">https:\/\/github\.com\/example\/project-cli\/pull\/462<\/a>（<code>feat\/subset-filter<\/code> → <code>main<\/code>，commit <code>a24332cc<\/code>，版本 <code>0\.12\.233<\/code>）/
+  );
+
+  // Adjacent CJK text / punctuation / backtick / ASCII unclosed parens & brackets
+  assert.match(
+    renderMd("访问 https://example.com查看详情"),
+    /<p>访问 <a href="https:\/\/example\.com">https:\/\/example\.com<\/a>查看详情<\/p>/
+  );
+  assert.match(
+    renderMd("详情见 https://example.com/foo，谢谢。"),
+    /<p>详情见 <a href="https:\/\/example\.com\/foo">https:\/\/example\.com\/foo<\/a>，谢谢。<\/p>/
+  );
+  assert.match(
+    renderMd("地址：https://example.com/foo。"),
+    /<p>地址：<a href="https:\/\/example\.com\/foo">https:\/\/example\.com\/foo<\/a>。<\/p>/
+  );
+  assert.match(
+    renderMd("链接 https://example.com/462`code` 结束"),
+    /<p>链接 <a href="https:\/\/example\.com\/462">https:\/\/example\.com\/462<\/a><code>code<\/code> 结束<\/p>/
+  );
+  assert.match(
+    renderMd("链接 https://example.com/462(`feat/foo` → `master`)"),
+    /<p>链接 <a href="https:\/\/example\.com\/462">https:\/\/example\.com\/462<\/a>\(<code>feat\/foo<\/code> → <code>master<\/code>\)<\/p>/
+  );
+  assert.match(
+    renderMd("工单 https://example.com/462(已完成) 和 https://example.com/462[详见下]"),
+    /<p>工单 <a href="https:\/\/example\.com\/462">https:\/\/example\.com\/462<\/a>\(已完成\) 和 <a href="https:\/\/example\.com\/462">https:\/\/example\.com\/462<\/a>\[详见下\]<\/p>/
+  );
+  assert.match(
+    renderMd("(https://example.com/foo)的说明"),
+    /<p>\(<a href="https:\/\/example\.com\/foo">https:\/\/example\.com\/foo<\/a>\)的说明<\/p>/
+  );
+  assert.match(
+    renderMd("**https://example.com/foo**后文"),
+    /<p><strong><a href="https:\/\/example\.com\/foo">https:\/\/example\.com\/foo<\/a><\/strong>后文<\/p>/
+  );
+  assert.match(
+    renderMd("~~https://example.com/foo~~后文"),
+    /<p><del><a href="https:\/\/example\.com\/foo">https:\/\/example\.com\/foo<\/a><\/del>后文<\/p>/
+  );
+  assert.match(
+    renderMd("https://example.com/foo.(说明) 与 https://example.com/foo**(重点)** 与 https://example.com/foo*(斜体)*"),
+    /<p><a href="https:\/\/example\.com\/foo">https:\/\/example\.com\/foo<\/a>\.\(说明\) 与 <a href="https:\/\/example\.com\/foo">https:\/\/example\.com\/foo<\/a>\s*<strong>\(重点\)<\/strong> 与 <a href="https:\/\/example\.com\/foo">https:\/\/example\.com\/foo<\/a>\*\(斜体\)\*<\/p>/
+  );
+  assert.match(
+    renderMd("**https://example.com/foo/**后文"),
+    /<p><strong><a href="https:\/\/example\.com\/foo\/">https:\/\/example\.com\/foo\/<\/a><\/strong>\s*后文<\/p>/
+  );
+  assert.match(
+    renderMd("（www.example.com/foo（说明））"),
+    /<p>（<a href="http:\/\/www\.example\.com\/foo">www\.example\.com\/foo<\/a>（说明））<\/p>/
+  );
+  assert.match(
+    renderMd("本地服务 http://localhost:7788/api/v1/ping（正常）与 http://127.0.0.1:7788/healthz，OK"),
+    /<p>本地服务 <a href="http:\/\/localhost:7788\/api\/v1\/ping">http:\/\/localhost:7788\/api\/v1\/ping<\/a>（正常）与 <a href="http:\/\/127\.0\.0\.1:7788\/healthz">http:\/\/127\.0\.0\.1:7788\/healthz<\/a>，OK<\/p>/
+  );
+  // Protocol/www placeholders without valid ASCII domain stay plain text
+  assert.match(
+    renderMd("前缀需为 https://（不可省略）或 www.测试"),
+    /<p>前缀需为 https:\/\/（不可省略）或 www\.测试<\/p>/
+  );
+});
+
+test("preserves valid complex URLs, balanced delimiters, inline code, emails, and explicit links", () => {
+  // Balanced parens, query params, underscores, tildes, asterisks, brackets, braces
+  assert.match(
+    renderMd("参考 https://en.wikipedia.org/wiki/Rust_(programming_language)的说明"),
+    /<p>参考 <a href="https:\/\/en\.wikipedia\.org\/wiki\/Rust_\(programming_language\)">https:\/\/en\.wikipedia\.org\/wiki\/Rust_\(programming_language\)<\/a>的说明<\/p>/
+  );
+  assert.match(
+    renderMd("(https://en.wikipedia.org/wiki/Rust_(programming_language))的说明"),
+    /<p>\(<a href="https:\/\/en\.wikipedia\.org\/wiki\/Rust_\(programming_language\)">https:\/\/en\.wikipedia\.org\/wiki\/Rust_\(programming_language\)<\/a>\)的说明<\/p>/
+  );
+  assert.match(
+    renderMd("接口 https://example.com/api/_v1_/users?a=1&b=2#L10-L20 和 https://example.com/a~b~c"),
+    /<p>接口 <a href="https:\/\/example\.com\/api\/_v1_\/users\?a=1&amp;b=2#L10-L20">https:\/\/example\.com\/api\/_v1_\/users\?a=1&amp;b=2#L10-L20<\/a> 和 <a href="https:\/\/example\.com\/a~b~c">https:\/\/example\.com\/a~b~c<\/a><\/p>/
+  );
+  assert.match(
+    renderMd("模板 https://api.example.com/items?filter[a]=1&b={id}（说明）"),
+    /<p>模板 <a href="https:\/\/api\.example\.com\/items\?filter%5Ba%5D=1&amp;b=%7Bid%7D">https:\/\/api\.example\.com\/items\?filter\[a\]=1&amp;b=\{id\}<\/a>（说明）<\/p>/
+  );
+  // Explicit links, angle-bracket autolinks (including Unicode paths), code spans, and emails remain intact
+  assert.match(
+    renderMd("[维基](https://zh.wikipedia.org/wiki/人工智能) 与 <https://zh.wikipedia.org/wiki/人工智能>"),
+    /<p><a href="https:\/\/zh\.wikipedia\.org\/wiki\/%E4%BA%BA%E5%B7%A5%E6%99%BA%E8%83%BD">维基<\/a> 与 <a href="https:\/\/zh\.wikipedia\.org\/wiki\/%E4%BA%BA%E5%B7%A5%E6%99%BA%E8%83%BD">https:\/\/zh\.wikipedia\.org\/wiki\/人工智能<\/a><\/p>/
+  );
+  assert.match(
+    renderMd("[看 https://a.com 详情](https://b.com) 与 `https://a.com（内联代码）`"),
+    /<p><a href="https:\/\/b\.com">看 https:\/\/a\.com 详情<\/a> 与 <code>https:\/\/a\.com（内联代码）<\/code><\/p>/
+  );
+  assert.match(
+    renderMd("联系 dev@example.com（工作日）或 http@example.com（备用）"),
+    /<p>联系 <a href="mailto:dev@example\.com">dev@example\.com<\/a>（工作日）或 <a href="mailto:http@example\.com">http@example\.com<\/a>（备用）<\/p>/
+  );
+  assert.match(
+    renderMd("(**https://example.com/foo**)的说明 与 \"https://example.com/bar\"后文"),
+    /<p>\(<strong><a href="https:\/\/example\.com\/foo">https:\/\/example\.com\/foo<\/a><\/strong>\)的说明 与 &quot;<a href="https:\/\/example\.com\/bar">https:\/\/example\.com\/bar<\/a>&quot;后文<\/p>/
+  );
+  assert.match(
+    renderMd("认证 https://user:pass@example.com/foo（示例）"),
+    /<p>认证 <a href="https:\/\/user:pass@example\.com\/foo">https:\/\/user:pass@example\.com\/foo<\/a>（示例）<\/p>/
+  );
+  // Inline <br> right after URL still renders as <br/>
+  assert.match(
+    renderMd("https://example.com/foo<br>下一行"),
+    /<p><a href="https:\/\/example\.com\/foo">https:\/\/example\.com\/foo<\/a><br\/>\n下一行<\/p>/
+  );
+  // Bare Unicode path / query / fragment URLs work while still stopping at CJK punctuation
+  assert.match(
+    renderMd("词条 https://zh.wikipedia.org/wiki/人工智能（维基）与 https://example.com/search?q=中文&lang=zh，结果"),
+    /<p>词条 <a href="https:\/\/zh\.wikipedia\.org\/wiki\/%E4%BA%BA%E5%B7%A5%E6%99%BA%E8%83%BD">https:\/\/zh\.wikipedia\.org\/wiki\/人工智能<\/a>（维基）与 <a href="https:\/\/example\.com\/search\?q=%E4%B8%AD%E6%96%87&amp;lang=zh">https:\/\/example\.com\/search\?q=中文&amp;lang=zh<\/a>，结果<\/p>/
+  );
+  assert.match(
+    renderMd("章节 https://example.com/doc#背景说明（见下）"),
+    /<p>章节 <a href="https:\/\/example\.com\/doc#%E8%83%8C%E6%99%AF%E8%AF%B4%E6%98%8E">https:\/\/example\.com\/doc#背景说明<\/a>（见下）<\/p>/
+  );
+  // Bracketed bare URLs & emails that do not form Markdown links still autolink safely
+  assert.match(
+    renderMd("[https://example.com] 与 [https://example.com/462（说明）] 与 [dev@example.com]"),
+    /<p>\[<a href="https:\/\/example\.com">https:\/\/example\.com<\/a>\] 与 \[<a href="https:\/\/example\.com\/462">https:\/\/example\.com\/462<\/a>（说明）\] 与 \[<a href="mailto:dev@example\.com">dev@example\.com<\/a>\]<\/p>/
+  );
+  // Linear-time guard against repeated trailing punctuation runs (no quadratic blowup)
+  const t0 = performance.now();
+  const stressHtml = renderMd(`https://example.com/${"}".repeat(8000)}a`);
+  const elapsedMs = performance.now() - t0;
+  assert.match(stressHtml, /<a href="https:\/\/example\.com\//);
+  assert.ok(elapsedMs < 200, `expected linear-time parsing (<200ms), got ${elapsedMs.toFixed(1)}ms`);
 });

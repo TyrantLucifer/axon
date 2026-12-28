@@ -701,3 +701,938 @@ export function remarkSafeHtml() {
     transformContainer(tree);
   };
 }
+
+// ---------------------------------------------------------------------------
+// GFM autolink literal boundary hardening (remarkGfmSafeAutolinks)
+// ---------------------------------------------------------------------------
+// Upstream remark-gfm (micromark-extension-gfm-autolink-literal &
+// mdast-util-gfm-autolink-literal) only terminates bare URLs on whitespace or
+// `<`, causing bare `http(s)://...` and `www....` links to greedily swallow
+// adjacent CJK text/punctuation, backtick code spans, quotes, or Markdown
+// delimiters (e.g. `https://example.com/462（`branch`）`).
+//
+// This plugin replaces only the bare URL autolink constructs (`protocolAutolink`
+// and `wwwAutolink`) with RFC 3986 / CJK-aware boundary rules while preserving
+// GFM tables, strikethrough, tasklists, footnotes, email autolinks, balanced
+// URL delimiters (e.g. Wikipedia `Rust_(programming_language)`), and explicit
+// CommonMark links (`[text](url)` / `<url>`).
+
+interface MicromarkEffectsLike {
+  enter(type: string): void;
+  exit(type: string): void;
+  consume(code: number | null): void;
+  check(construct: MicromarkConstructLike, ok: MicromarkState, nok: MicromarkState): MicromarkState;
+  attempt(construct: MicromarkConstructLike, ok: MicromarkState, nok?: MicromarkState): MicromarkState;
+}
+
+type MicromarkState = (code: number | null) => MicromarkState | void;
+
+interface MicromarkTokenLike {
+  type: string;
+  _balanced?: boolean;
+  _gfmAutolinkLiteralWalkedInto?: boolean;
+}
+
+interface MicromarkContextLike {
+  previous: number | null;
+  events: Array<[string, MicromarkTokenLike, unknown]>;
+}
+
+interface MicromarkConstructLike {
+  name?: string;
+  partial?: boolean;
+  tokenize: (
+    this: MicromarkContextLike,
+    effects: MicromarkEffectsLike,
+    ok: MicromarkState,
+    nok: MicromarkState
+  ) => MicromarkState;
+  previous?: (this: MicromarkContextLike, code: number | null) => boolean;
+}
+
+interface MicromarkExtensionLike {
+  text?: Record<string, MicromarkConstructLike | MicromarkConstructLike[] | null | undefined>;
+  [key: string]: unknown;
+}
+
+interface FromMarkdownExtensionLike {
+  transforms?: unknown[];
+  enter?: Record<string, unknown>;
+  exit?: Record<string, unknown>;
+}
+
+const UNICODE_WORD_CHAR_RE = /[\p{L}\p{N}]/u;
+
+function isAsciiAlpha(code: number | null): boolean {
+  return (
+    code !== null &&
+    ((code >= 65 && code <= 90) || (code >= 97 && code <= 122))
+  );
+}
+
+function isAsciiAlnum(code: number | null): boolean {
+  return (
+    code !== null &&
+    ((code >= 48 && code <= 57) ||
+      (code >= 65 && code <= 90) ||
+      (code >= 97 && code <= 122))
+  );
+}
+
+function isUnicodeWordCode(code: number | null): boolean {
+  if (code === null || code < 128) return false;
+  return UNICODE_WORD_CHAR_RE.test(String.fromCodePoint(code));
+}
+
+function isUnicodeSegmentStarter(code: number | null): boolean {
+  // Allow non-ASCII path/query/fragment words right after `/`, `=`, or `#`
+  // (e.g. `https://zh.wikipedia.org/wiki/人工智能`, `?q=中文&lang=zh`, `#背景`),
+  // while still stopping prose attached directly to ASCII domains/IDs (`example.com查看`).
+  return code === 47 || code === 61 || code === 35;
+}
+
+/**
+ * Characters that unconditionally terminate a bare URL autolink literal:
+ * EOF, control chars / line endings / ASCII space, DEL, non-ASCII non-word chars
+ * (CJK punctuation, fullwidth brackets, arrows, Unicode whitespace/symbols),
+ * plus RFC 3986 / Markdown delimiters `"`, `<`, `>`, `\`, `` ` ``, `|`.
+ */
+function isUrlHardStop(code: number | null): boolean {
+  if (code === null) return true;
+  if (code <= 32 || code === 127) return true;
+  if (code > 127) return !isUnicodeWordCode(code);
+  return (
+    code === 34 || // "
+    code === 60 || // <
+    code === 62 || // >
+    code === 92 || // \
+    code === 96 || // `
+    code === 124 // |
+  );
+}
+
+/**
+ * Stricter boundary for trail termination and unclosed-opener checks:
+ * any non-ASCII char (including CJK letters like `的说明` after `)` or `**`)
+ * terminates trailing punctuation cleanly.
+ */
+function isTrailEndCode(code: number | null): boolean {
+  if (code === null) return true;
+  if (code <= 32 || code >= 127) return true;
+  return (
+    code === 34 || // "
+    code === 60 || // <
+    code === 62 || // >
+    code === 92 || // \
+    code === 96 || // `
+    code === 124 // |
+  );
+}
+
+function isSimpleTrailCode(code: number | null): boolean {
+  return (
+    code === 33 || // !
+    code === 39 || // '
+    code === 41 || // )
+    code === 42 || // *
+    code === 44 || // ,
+    code === 46 || // .
+    code === 58 || // :
+    code === 59 || // ;
+    code === 63 || // ?
+    code === 95 || // _
+    code === 125 || // }
+    code === 126 // ~
+  );
+}
+
+function createUnclosedOpenerConstruct(openCode: number, closeCode: number): MicromarkConstructLike {
+  return {
+    partial: true,
+    tokenize(effects, ok, nok) {
+      let depth = 0;
+      const scan: MicromarkState = (code) => {
+        if (code === openCode) {
+          depth++;
+          effects.consume(code);
+          return scan;
+        }
+        if (code === closeCode) {
+          depth--;
+          if (depth <= 0) {
+            return nok(code);
+          }
+          effects.consume(code);
+          return scan;
+        }
+        if (isTrailEndCode(code)) {
+          return ok(code);
+        }
+        effects.consume(code);
+        return scan;
+      };
+      return scan;
+    },
+  };
+}
+
+const UNCLOSED_PAREN_CONSTRUCT = createUnclosedOpenerConstruct(40, 41);
+const UNCLOSED_BRACKET_CONSTRUCT = createUnclosedOpenerConstruct(91, 93);
+const UNCLOSED_BRACE_CONSTRUCT = createUnclosedOpenerConstruct(123, 125);
+
+const SAFE_TRAIL_CONSTRUCT: MicromarkConstructLike = {
+  partial: true,
+  tokenize(effects, ok, nok) {
+    const trail: MicromarkState = (code) => {
+      if (isTrailEndCode(code)) {
+        return ok(code);
+      }
+      if (isSimpleTrailCode(code)) {
+        effects.consume(code);
+        return trail;
+      }
+      if (code === 38) {
+        // &entity;
+        effects.consume(code);
+        return trailEntityStart;
+      }
+      if (code === 93) {
+        // ] followed by (, [, or boundary
+        effects.consume(code);
+        return trailBracketAfter;
+      }
+      if (code === 40) {
+        return effects.check(UNCLOSED_PAREN_CONSTRUCT, ok, nok)(code);
+      }
+      if (code === 91) {
+        return effects.check(UNCLOSED_BRACKET_CONSTRUCT, ok, nok)(code);
+      }
+      if (code === 123) {
+        return effects.check(UNCLOSED_BRACE_CONSTRUCT, ok, nok)(code);
+      }
+      return nok(code);
+    };
+
+    const trailBracketAfter: MicromarkState = (code) => {
+      if (code === 40 || code === 91 || isTrailEndCode(code)) {
+        return ok(code);
+      }
+      return trail(code);
+    };
+
+    const trailEntityStart: MicromarkState = (code) => {
+      return isAsciiAlpha(code) ? trailEntityInside(code) : nok(code);
+    };
+
+    const trailEntityInside: MicromarkState = (code) => {
+      if (code === 59) {
+        effects.consume(code);
+        return trail;
+      }
+      if (isAsciiAlpha(code)) {
+        effects.consume(code);
+        return trailEntityInside;
+      }
+      return nok(code);
+    };
+
+    return trail;
+  },
+};
+
+const SAFE_WWW_PREFIX_CONSTRUCT: MicromarkConstructLike = {
+  partial: true,
+  tokenize(effects, ok, nok) {
+    let size = 0;
+    const prefixInside: MicromarkState = (code) => {
+      if ((code === 87 || code === 119) && size < 3) {
+        size++;
+        effects.consume(code);
+        return prefixInside;
+      }
+      if (code === 46 && size === 3) {
+        effects.consume(code);
+        return prefixAfter;
+      }
+      return nok(code);
+    };
+    const prefixAfter: MicromarkState = (code) => {
+      return isAsciiAlnum(code) ? ok(code) : nok(code);
+    };
+    return prefixInside;
+  },
+};
+
+const SAFE_DOMAIN_CONSTRUCT: MicromarkConstructLike = {
+  partial: true,
+  tokenize(effects, ok, nok) {
+    let underscoreInLastSegment = false;
+    let underscoreInLastLastSegment = false;
+    let seen = false;
+
+    const domainAfter: MicromarkState = (code) => {
+      if (underscoreInLastLastSegment || underscoreInLastSegment || !seen) {
+        return nok(code);
+      }
+      return ok(code);
+    };
+
+    const domainAtPunctuation: MicromarkState = (code) => {
+      if (code === 95) {
+        underscoreInLastSegment = true;
+      } else {
+        underscoreInLastLastSegment = underscoreInLastSegment;
+        underscoreInLastSegment = false;
+      }
+      effects.consume(code);
+      return domainInside;
+    };
+
+    const domainInside: MicromarkState = (code) => {
+      if (code === 46 || code === 95) {
+        return effects.check(SAFE_TRAIL_CONSTRUCT, domainAfter, domainAtPunctuation)(code);
+      }
+      if (isAsciiAlnum(code) || code === 45) {
+        seen = true;
+        effects.consume(code);
+        return domainInside;
+      }
+      return domainAfter(code);
+    };
+
+    return domainInside;
+  },
+};
+
+const SAFE_PATH_CONSTRUCT: MicromarkConstructLike = {
+  partial: true,
+  tokenize(effects, ok) {
+    let openParen = 0;
+    let closeParen = 0;
+    let openBracket = 0;
+    let closeBracket = 0;
+    let openBrace = 0;
+    let closeBrace = 0;
+    let unicodeSegmentReady = false;
+    let inUnicodeSegment = false;
+
+    const consumeOpenParen: MicromarkState = (code) => {
+      openParen++;
+      unicodeSegmentReady = false;
+      inUnicodeSegment = false;
+      effects.consume(code);
+      return pathInside;
+    };
+
+    const consumeOpenBracket: MicromarkState = (code) => {
+      openBracket++;
+      unicodeSegmentReady = false;
+      inUnicodeSegment = false;
+      effects.consume(code);
+      return pathInside;
+    };
+
+    const consumeOpenBrace: MicromarkState = (code) => {
+      openBrace++;
+      unicodeSegmentReady = false;
+      inUnicodeSegment = false;
+      effects.consume(code);
+      return pathInside;
+    };
+
+    // Consume an entire contiguous run of non-trailing simple trail chars in O(n)
+    // once SAFE_TRAIL_CONSTRUCT proved the run is followed by a real URL char.
+    const consumeMoreSimpleTrail: MicromarkState = (code) => {
+      if (isSimpleTrailCode(code) || code === 93) {
+        if (code === 41) closeParen++;
+        else if (code === 93) closeBracket++;
+        else if (code === 125) closeBrace++;
+        effects.consume(code);
+        return consumeMoreSimpleTrail;
+      }
+      return pathInside(code);
+    };
+
+    const consumeTrailRun: MicromarkState = (code) => {
+      unicodeSegmentReady = false;
+      inUnicodeSegment = false;
+      if (code === 38) {
+        effects.consume(code);
+        return pathInside;
+      }
+      if (code === 41) closeParen++;
+      else if (code === 93) closeBracket++;
+      else if (code === 125) closeBrace++;
+      effects.consume(code);
+      return consumeMoreSimpleTrail;
+    };
+
+    const pathInside: MicromarkState = (code) => {
+      if (isUrlHardStop(code)) {
+        return ok(code);
+      }
+      if (code !== null && code > 127) {
+        // Non-ASCII word char: only allowed when starting after `/`, `=`, `#` or continuing one.
+        if (unicodeSegmentReady || inUnicodeSegment) {
+          unicodeSegmentReady = false;
+          inUnicodeSegment = true;
+          effects.consume(code);
+          return pathInside;
+        }
+        return ok(code);
+      }
+      if (code === 40) {
+        if (openParen === closeParen) {
+          return effects.check(UNCLOSED_PAREN_CONSTRUCT, ok, consumeOpenParen)(code);
+        }
+        return consumeOpenParen(code);
+      }
+      if (code === 91) {
+        if (openBracket === closeBracket) {
+          return effects.check(UNCLOSED_BRACKET_CONSTRUCT, ok, consumeOpenBracket)(code);
+        }
+        return consumeOpenBracket(code);
+      }
+      if (code === 123) {
+        if (openBrace === closeBrace) {
+          return effects.check(UNCLOSED_BRACE_CONSTRUCT, ok, consumeOpenBrace)(code);
+        }
+        return consumeOpenBrace(code);
+      }
+      if (code === 41 && closeParen < openParen) {
+        closeParen++;
+        unicodeSegmentReady = false;
+        inUnicodeSegment = false;
+        effects.consume(code);
+        return pathInside;
+      }
+      if (code === 93 && closeBracket < openBracket) {
+        closeBracket++;
+        unicodeSegmentReady = false;
+        inUnicodeSegment = false;
+        effects.consume(code);
+        return pathInside;
+      }
+      if (code === 125 && closeBrace < openBrace) {
+        closeBrace++;
+        unicodeSegmentReady = false;
+        inUnicodeSegment = false;
+        effects.consume(code);
+        return pathInside;
+      }
+      if (isSimpleTrailCode(code) || code === 38 || code === 93) {
+        return effects.check(SAFE_TRAIL_CONSTRUCT, ok, consumeTrailRun)(code);
+      }
+      unicodeSegmentReady = isUnicodeSegmentStarter(code);
+      inUnicodeSegment = false;
+      effects.consume(code);
+      return pathInside;
+    };
+
+    return pathInside;
+  },
+};
+
+function hasUnbalancedLabel(events: Array<[string, MicromarkTokenLike, unknown]>): boolean {
+  let index = events.length;
+  let result = false;
+  while (index--) {
+    const token = events[index][1];
+    if ((token.type === "labelLink" || token.type === "labelImage") && !token._balanced) {
+      result = true;
+      break;
+    }
+    if (token._gfmAutolinkLiteralWalkedInto) {
+      result = false;
+      break;
+    }
+  }
+  if (events.length > 0 && !result) {
+    events[events.length - 1][1]._gfmAutolinkLiteralWalkedInto = true;
+  }
+  return result;
+}
+
+function previousSafeProtocol(code: number | null): boolean {
+  return !isAsciiAlpha(code);
+}
+
+function previousSafeWww(code: number | null): boolean {
+  return (
+    code === null ||
+    code <= 32 ||
+    code > 127 ||
+    code === 40 || // (
+    code === 42 || // *
+    code === 91 || // [
+    code === 93 || // ]
+    code === 95 || // _
+    code === 126 // ~
+  );
+}
+
+const SAFE_PROTOCOL_AUTOLINK: MicromarkConstructLike = {
+  name: "safeProtocolAutolink",
+  previous: previousSafeProtocol,
+  tokenize(effects, ok, nok) {
+    const self = this;
+    let buffer = "";
+    let seenSlash = false;
+
+    const protocolAfter: MicromarkState = (code) => {
+      effects.exit("literalAutolinkHttp");
+      effects.exit("literalAutolink");
+      return ok(code);
+    };
+
+    const afterProtocol: MicromarkState = (code) => {
+      if (!isAsciiAlnum(code)) {
+        return nok(code);
+      }
+      return effects.attempt(
+        SAFE_DOMAIN_CONSTRUCT,
+        effects.attempt(SAFE_PATH_CONSTRUCT, protocolAfter),
+        nok
+      )(code);
+    };
+
+    const protocolSlashes: MicromarkState = (code) => {
+      if (code === 47) {
+        effects.consume(code);
+        if (seenSlash) {
+          return afterProtocol;
+        }
+        seenSlash = true;
+        return protocolSlashes;
+      }
+      return nok(code);
+    };
+
+    const protocolPrefix: MicromarkState = (code) => {
+      if (isAsciiAlpha(code) && buffer.length < 5) {
+        buffer += String.fromCodePoint(code!);
+        effects.consume(code);
+        return protocolPrefix;
+      }
+      if (code === 58) {
+        const proto = buffer.toLowerCase();
+        if (proto === "http" || proto === "https") {
+          effects.consume(code);
+          return protocolSlashes;
+        }
+      }
+      return nok(code);
+    };
+
+    const protocolStart: MicromarkState = (code) => {
+      if (
+        (code === 72 || code === 104) &&
+        previousSafeProtocol(self.previous) &&
+        !hasUnbalancedLabel(self.events)
+      ) {
+        effects.enter("literalAutolink");
+        effects.enter("literalAutolinkHttp");
+        buffer += String.fromCodePoint(code);
+        effects.consume(code);
+        return protocolPrefix;
+      }
+      return nok(code);
+    };
+
+    return protocolStart;
+  },
+};
+
+const SAFE_WWW_AUTOLINK: MicromarkConstructLike = {
+  name: "safeWwwAutolink",
+  previous: previousSafeWww,
+  tokenize(effects, ok, nok) {
+    const self = this;
+
+    const wwwAfter: MicromarkState = (code) => {
+      effects.exit("literalAutolinkWww");
+      effects.exit("literalAutolink");
+      return ok(code);
+    };
+
+    const wwwStart: MicromarkState = (code) => {
+      if (
+        (code !== 87 && code !== 119) ||
+        !previousSafeWww(self.previous) ||
+        hasUnbalancedLabel(self.events)
+      ) {
+        return nok(code);
+      }
+      effects.enter("literalAutolink");
+      effects.enter("literalAutolinkWww");
+      return effects.check(
+        SAFE_WWW_PREFIX_CONSTRUCT,
+        effects.attempt(
+          SAFE_DOMAIN_CONSTRUCT,
+          effects.attempt(SAFE_PATH_CONSTRUCT, wwwAfter),
+          nok
+        ),
+        nok
+      )(code);
+    };
+
+    return wwwStart;
+  },
+};
+
+function stripGfmUrlAutolinkConstructs(extensions: MicromarkExtensionLike[]): void {
+  for (let i = 0; i < extensions.length; i++) {
+    const ext = extensions[i];
+    if (!ext || typeof ext !== "object" || !ext.text) continue;
+    let clonedText: MicromarkExtensionLike["text"] | null = null;
+    for (const key of ["72", "104", "87", "119"]) {
+      const entry = ext.text[key];
+      if (!entry) continue;
+      if (Array.isArray(entry)) {
+        const filtered = entry.filter(
+          (c) => c?.name !== "protocolAutolink" && c?.name !== "wwwAutolink"
+        );
+        if (filtered.length !== entry.length) {
+          clonedText = clonedText ?? { ...ext.text };
+          clonedText[key] = filtered;
+        }
+      } else if (entry.name === "protocolAutolink" || entry.name === "wwwAutolink") {
+        clonedText = clonedText ?? { ...ext.text };
+        delete clonedText[key];
+      }
+    }
+    if (clonedText) {
+      extensions[i] = { ...ext, text: clonedText };
+    }
+  }
+}
+
+const SKIP_AUTOLINK_PARENT_TYPES = new Set([
+  "link",
+  "linkReference",
+  "definition",
+  "inlineCode",
+  "code",
+  "html",
+  "math",
+  "inlineMath",
+]);
+
+function isValidGfmDomain(domain: string): boolean {
+  if (!domain) return false;
+  const parts = domain.split(".");
+  const last = parts[parts.length - 1];
+  const prev = parts.length >= 2 ? parts[parts.length - 2] : "";
+  if (last.includes("_") || prev.includes("_")) return false;
+  return true;
+}
+
+function hasUnclosedOpenerAhead(
+  text: string,
+  from: number,
+  openCode: number,
+  closeCode: number
+): boolean {
+  let depth = 0;
+  let i = from;
+  while (i < text.length) {
+    const cp = text.codePointAt(i)!;
+    const step = cp > 0xffff ? 2 : 1;
+    if (cp === openCode) {
+      depth++;
+    } else if (cp === closeCode) {
+      depth--;
+      if (depth <= 0) return false;
+    } else if (isTrailEndCode(cp)) {
+      return true;
+    }
+    i += step;
+  }
+  return true;
+}
+
+function scanSafeBareUrlEnd(text: string, domainStart: number): number {
+  let i = domainStart;
+  if (i >= text.length || !isAsciiAlnum(text.charCodeAt(i))) {
+    return -1;
+  }
+  while (i < text.length) {
+    const ch = text.charCodeAt(i);
+    if (isAsciiAlnum(ch) || ch === 45 || ch === 46 || ch === 95) {
+      i++;
+    } else {
+      break;
+    }
+  }
+  let domainEnd = i;
+  while (
+    domainEnd > domainStart &&
+    (text.charCodeAt(domainEnd - 1) === 46 || text.charCodeAt(domainEnd - 1) === 95)
+  ) {
+    domainEnd--;
+  }
+  if (domainEnd <= domainStart || !isValidGfmDomain(text.slice(domainStart, domainEnd))) {
+    return -1;
+  }
+
+  let openParen = 0;
+  let closeParen = 0;
+  let openBracket = 0;
+  let closeBracket = 0;
+  let openBrace = 0;
+  let closeBrace = 0;
+  let unicodeSegmentReady = false;
+  let inUnicodeSegment = false;
+
+  let cur = domainEnd;
+  while (cur < text.length) {
+    const cp = text.codePointAt(cur)!;
+    const step = cp > 0xffff ? 2 : 1;
+    if (isUrlHardStop(cp)) break;
+    if (cp > 127) {
+      if (unicodeSegmentReady || inUnicodeSegment) {
+        unicodeSegmentReady = false;
+        inUnicodeSegment = true;
+        cur += step;
+        continue;
+      }
+      break;
+    }
+    if (cp === 40) {
+      if (openParen === closeParen && hasUnclosedOpenerAhead(text, cur, 40, 41)) break;
+      openParen++;
+      unicodeSegmentReady = false;
+      inUnicodeSegment = false;
+      cur++;
+      continue;
+    }
+    if (cp === 91) {
+      if (openBracket === closeBracket && hasUnclosedOpenerAhead(text, cur, 91, 93)) break;
+      openBracket++;
+      unicodeSegmentReady = false;
+      inUnicodeSegment = false;
+      cur++;
+      continue;
+    }
+    if (cp === 123) {
+      if (openBrace === closeBrace && hasUnclosedOpenerAhead(text, cur, 123, 125)) break;
+      openBrace++;
+      unicodeSegmentReady = false;
+      inUnicodeSegment = false;
+      cur++;
+      continue;
+    }
+    if (cp === 41) closeParen++;
+    else if (cp === 93) closeBracket++;
+    else if (cp === 125) closeBrace++;
+
+    unicodeSegmentReady = isUnicodeSegmentStarter(cp);
+    inUnicodeSegment = false;
+    cur++;
+  }
+
+  // Trim trailing punctuation / unbalanced closers / trailing &entity;
+  let end = cur;
+  while (end > domainEnd) {
+    const ch = text.charCodeAt(end - 1);
+    if (ch === 41) {
+      if (closeParen > openParen) {
+        closeParen--;
+        end--;
+        continue;
+      }
+      break;
+    }
+    if (ch === 93) {
+      if (closeBracket > openBracket) {
+        closeBracket--;
+        end--;
+        continue;
+      }
+      break;
+    }
+    if (ch === 125) {
+      if (closeBrace > openBrace) {
+        closeBrace--;
+        end--;
+        continue;
+      }
+      break;
+    }
+    if (ch === 59) {
+      // Check trailing &entity;
+      let j = end - 2;
+      while (j >= domainEnd && isAsciiAlpha(text.charCodeAt(j))) j--;
+      if (j >= domainEnd && j < end - 2 && text.charCodeAt(j) === 38) {
+        end = j;
+        continue;
+      }
+      end--;
+      continue;
+    }
+    if (isSimpleTrailCode(ch)) {
+      end--;
+      continue;
+    }
+    break;
+  }
+
+  return end;
+}
+
+const FALLBACK_AUTOLINK_TRIGGER_RE =
+  /(https?:\/\/|www\.|mailto:[\w+\-.]+@[\w-]+(?:\.[\w-]+)+|xmpp:[\w+\-.]+@[\w-]+(?:\.[\w-]+)+(?:\/(?:[\w\-/]|\.(?=[\dA-Za-z]))*)?|[\w+\-.]+@[\w-]+(?:\.[\w-]+)+)/gi;
+
+function splitTextNodeWithSafeAutolinks(value: string): MdastNode[] | null {
+  if (!value.includes("://") && !value.includes("@") && !/[wW]{3}\./.test(value)) {
+    return null;
+  }
+
+  const nodes: MdastNode[] = [];
+  let cursor = 0;
+  FALLBACK_AUTOLINK_TRIGGER_RE.lastIndex = 0;
+
+  let match: RegExpExecArray | null;
+  while ((match = FALLBACK_AUTOLINK_TRIGGER_RE.exec(value)) !== null) {
+    const start = match.index;
+    if (start < cursor) continue;
+    const token = match[0];
+    const lower = token.toLowerCase();
+    const prevCode = start > 0 ? value.codePointAt(start - 1) ?? null : null;
+
+    if (lower === "http://" || lower === "https://") {
+      if (!previousSafeProtocol(prevCode)) continue;
+      const end = scanSafeBareUrlEnd(value, start + token.length);
+      if (end <= start + token.length) continue;
+      const urlText = value.slice(start, end);
+      if (start > cursor) nodes.push({ type: "text", value: value.slice(cursor, start) });
+      nodes.push({
+        type: "link",
+        title: null,
+        url: urlText,
+        children: [{ type: "text", value: urlText }],
+      });
+      cursor = end;
+      FALLBACK_AUTOLINK_TRIGGER_RE.lastIndex = end;
+      continue;
+    }
+
+    if (lower === "www.") {
+      if (!previousSafeWww(prevCode)) continue;
+      const end = scanSafeBareUrlEnd(value, start);
+      if (end <= start + 4) continue;
+      const urlText = value.slice(start, end);
+      if (start > cursor) nodes.push({ type: "text", value: value.slice(cursor, start) });
+      nodes.push({
+        type: "link",
+        title: null,
+        url: `http://${urlText}`,
+        children: [{ type: "text", value: urlText }],
+      });
+      cursor = end;
+      FALLBACK_AUTOLINK_TRIGGER_RE.lastIndex = end;
+      continue;
+    }
+
+    // Email / mailto: / xmpp: fallback (e.g. `[dev@example.com]`)
+    if (prevCode !== null && (isAsciiAlnum(prevCode) || prevCode === 43 || prevCode === 45 || prevCode === 46 || prevCode === 95 || prevCode === 47 || prevCode === 64)) {
+      continue;
+    }
+    const atIdx = token.indexOf("@");
+    const labelPart = token.slice(atIdx + 1).split("/")[0];
+    if (/[\d\-_]$/.test(labelPart)) continue;
+
+    const href =
+      lower.startsWith("mailto:") || lower.startsWith("xmpp:") ? token : `mailto:${token}`;
+    if (start > cursor) nodes.push({ type: "text", value: value.slice(cursor, start) });
+    nodes.push({
+      type: "link",
+      title: null,
+      url: href,
+      children: [{ type: "text", value: token }],
+    });
+    cursor = start + token.length;
+    FALLBACK_AUTOLINK_TRIGGER_RE.lastIndex = cursor;
+  }
+
+  if (nodes.length === 0) return null;
+  if (cursor < value.length) {
+    nodes.push({ type: "text", value: value.slice(cursor) });
+  }
+  return nodes;
+}
+
+function transformSafeGfmAutolinks(tree: MdastNode): void {
+  const visit = (node: MdastNode): void => {
+    if (SKIP_AUTOLINK_PARENT_TYPES.has(node.type) || !Array.isArray(node.children)) {
+      return;
+    }
+    let mutated = false;
+    const nextChildren: MdastNode[] = [];
+    for (const child of node.children) {
+      if (child.type === "text" && typeof child.value === "string") {
+        const replaced = splitTextNodeWithSafeAutolinks(child.value);
+        if (replaced) {
+          nextChildren.push(...replaced);
+          mutated = true;
+          continue;
+        }
+      } else {
+        visit(child);
+      }
+      nextChildren.push(child);
+    }
+    if (mutated) {
+      node.children = nextChildren;
+    }
+  };
+  visit(tree);
+}
+
+function replaceGfmAutolinkLiteralTransform(extensions: unknown[]): void {
+  for (const item of extensions) {
+    if (Array.isArray(item)) {
+      replaceGfmAutolinkLiteralTransform(item);
+      continue;
+    }
+    if (!item || typeof item !== "object") continue;
+    const ext = item as FromMarkdownExtensionLike;
+    if (
+      ext.enter &&
+      ext.exit &&
+      "literalAutolinkHttp" in ext.enter &&
+      "literalAutolinkHttp" in ext.exit &&
+      Array.isArray(ext.transforms)
+    ) {
+      ext.transforms = [transformSafeGfmAutolinks];
+    }
+  }
+}
+
+/**
+ * Remark plugin that must be registered after `remarkGfm`. Replaces GFM's
+ * overly greedy bare URL autolink literal parser with a boundary-safe version
+ * that stops before CJK punctuation/attached prose, backticks, quotes, and
+ * unclosed delimiters while keeping Unicode paths, bracketed literals, and
+ * balanced URL parens/brackets intact.
+ */
+export function remarkGfmSafeAutolinks(this: { data(): unknown }): void {
+  const data = this.data() as Record<string, unknown> | undefined;
+  if (!data || typeof data !== "object") return;
+  const micromarkExtensions = data.micromarkExtensions as MicromarkExtensionLike[] | undefined;
+  if (Array.isArray(micromarkExtensions)) {
+    stripGfmUrlAutolinkConstructs(micromarkExtensions);
+    micromarkExtensions.push({
+      text: {
+        72: SAFE_PROTOCOL_AUTOLINK,
+        104: SAFE_PROTOCOL_AUTOLINK,
+        87: SAFE_WWW_AUTOLINK,
+        119: SAFE_WWW_AUTOLINK,
+      },
+    });
+  }
+  const fromMarkdownExtensions = data.fromMarkdownExtensions as unknown[] | undefined;
+  if (Array.isArray(fromMarkdownExtensions)) {
+    replaceGfmAutolinkLiteralTransform(fromMarkdownExtensions);
+  }
+}
