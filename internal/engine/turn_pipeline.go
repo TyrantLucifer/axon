@@ -348,6 +348,7 @@ func (m *Manager) dispatchPromptNow(ctx context.Context, sessionID, surfaceName,
 	slot.startedAt = now
 	slot.firstTokenAt = time.Time{}
 	slot.lastActivity = now
+	slot.lastSubagentActivity = time.Time{}
 	slot.activeBatchID = ""
 	slot.mu.Unlock()
 
@@ -851,14 +852,29 @@ func (m *Manager) pumpWorkerEvents(sessionID, adapterName string, slot *runtimeS
 		// Pre-route native subagent inner events BEFORE appendAndPublish so they
 		// never pollute the parent session's events.jsonl, EventBus, or token totals.
 		if ev.Type == core.EventSubagentEvent {
+			touchRunningSlotActivity(slot, time.Now().UTC(), true)
 			m.ingestSubagentEvent(sessionID, ev)
 			continue
+		}
+
+		// Suppress redundant CLI-level silence heartbeats while a native or managed
+		// subagent is actively emitting progress for this parent turn.
+		if ev.Type == core.EventSystemNotice && isWorkerSilenceHeartbeatNotice(ev.Payload) {
+			slot.mu.Lock()
+			recentSubagent := slot.running && !slot.lastSubagentActivity.IsZero() && time.Since(slot.lastSubagentActivity) < subagentSilenceSuppressionWindow
+			slot.mu.Unlock()
+			if recentSubagent {
+				continue
+			}
 		}
 
 		persisted, _ := m.appendAndPublish(slot, ev)
 
 		now := time.Now().UTC()
 		switch ev.Type {
+		case core.EventSubagentLifecycle:
+			touchRunningSlotActivity(slot, now, true)
+
 		case core.EventWorkerUsage:
 			slot.mu.Lock()
 			turnStart := slot.startedAt
@@ -940,6 +956,7 @@ func (m *Manager) pumpWorkerEvents(sessionID, adapterName string, slot *runtimeS
 				slot.stalled = false
 				slot.stallAlerts = 0
 				slot.stallDiagnosis = ""
+				slot.lastSubagentActivity = time.Time{}
 				awaiting := slot.awaitingCallback
 				if len(slot.queue) == 0 {
 					slot.awaitingCallback = false
@@ -1141,6 +1158,47 @@ func (m *Manager) emitNewCodexMedia(sessionID string, slot *runtimeSlot) {
 		_, _ = m.appendAndPublish(slot, ev)
 		existing[it.Path] = true
 	}
+}
+
+const subagentSilenceSuppressionWindow = 90 * time.Second
+
+func touchRunningSlotActivity(slot *runtimeSlot, now time.Time, fromSubagent bool) {
+	if slot == nil {
+		return
+	}
+	if now.IsZero() {
+		now = time.Now().UTC()
+	}
+	slot.mu.Lock()
+	if slot.running {
+		if now.After(slot.lastActivity) {
+			slot.lastActivity = now
+		}
+		if fromSubagent && now.After(slot.lastSubagentActivity) {
+			slot.lastSubagentActivity = now
+		}
+		slot.stalled = false
+		slot.stallAlerts = 0
+		slot.stallDiagnosis = ""
+	}
+	slot.mu.Unlock()
+}
+
+func isWorkerSilenceHeartbeatNotice(payload json.RawMessage) bool {
+	if len(payload) == 0 {
+		return false
+	}
+	var p struct {
+		Message string `json:"message"`
+		Outcome string `json:"outcome"`
+	}
+	if json.Unmarshal(payload, &p) != nil {
+		return false
+	}
+	if strings.TrimSpace(p.Outcome) != "" {
+		return false
+	}
+	return strings.HasPrefix(strings.TrimSpace(p.Message), "后台仍在运行（已静默 ")
 }
 
 func newQueueID() string {

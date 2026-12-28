@@ -1353,6 +1353,7 @@ func (m *Manager) emitFollowUpLifecycle(ctx context.Context, runID, status, summ
 		Timestamp:     now,
 		Payload:       raw,
 	})
+	touchRunningSlotActivity(parentSlot, now, true)
 }
 
 func (m *Manager) finishFollowUpRunIfAny(childSessionID, runID string) {
@@ -1642,6 +1643,7 @@ func (m *Manager) emitManagedSubagentLifecycle(ctx context.Context, dlg core.Del
 		Timestamp:     now,
 		Payload:       raw,
 	})
+	touchRunningSlotActivity(parentSlot, now, true)
 }
 
 // notifyChildDelegationProgress updates parent's managed lifecycle snapshot (throttled) when a child session runs tools.

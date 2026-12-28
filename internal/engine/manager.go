@@ -64,6 +64,7 @@ type runtimeSlot struct {
 	startedAt              time.Time
 	firstTokenAt           time.Time
 	lastActivity           time.Time
+	lastSubagentActivity   time.Time
 	stalled                bool
 	stallAlerts            int
 	stallAlertAt           time.Time

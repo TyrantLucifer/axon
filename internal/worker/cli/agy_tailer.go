@@ -9,8 +9,11 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
+	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -21,10 +24,13 @@ const (
 	defaultAgyTailerPollInterval = 400 * time.Millisecond
 	defaultAgyTailerTTL          = 30 * time.Minute
 	defaultAgyTailerThrottle     = 1500 * time.Millisecond
+	defaultAgyRetryGraceWindow   = 3 * time.Minute
 	agyTailerMaxLineBytes        = 4 * 1024 * 1024
 	agyTailerMaxReadBytesPerTick = 8 * 1024 * 1024
 	agyTailerMaxNestedDepth      = 4
 )
+
+var agyTaskStepPattern = regexp.MustCompile(`(?i)(?:/|\b)task-(\d+)\b`)
 
 // agyTailerConfig customizes agySubagentTailer timings and allowed brain roots (mainly for tests).
 type agyTailerConfig struct {
@@ -32,6 +38,7 @@ type agyTailerConfig struct {
 	PollInterval     time.Duration
 	ObservationTTL   time.Duration
 	ThrottleInterval time.Duration
+	RetryGraceWindow time.Duration
 	Now              func() time.Time
 }
 
@@ -47,8 +54,10 @@ type agySubagentTailer struct {
 	pollInterval     time.Duration
 	observationTTL   time.Duration
 	throttleInterval time.Duration
+	retryGraceWindow time.Duration
 	now              func() time.Time
 
+	activeChildren  atomic.Int32
 	mu              sync.Mutex
 	closed          bool
 	retiredAll      bool
@@ -102,6 +111,8 @@ type agyChildWatcher struct {
 	stepMeta          map[int]agyChildStepMeta
 	runningSteps      map[int]struct{}
 	sentParentMessage bool
+	retryErrAt        time.Time
+	retryErrMsg       string
 	terminal          bool
 }
 
@@ -124,6 +135,10 @@ func newAgySubagentTailer(parentSessionID string, emit func(core.CanonicalEvent)
 	} else if throttle == 0 {
 		throttle = defaultAgyTailerThrottle
 	}
+	retryGrace := cfg.RetryGraceWindow
+	if retryGrace <= 0 {
+		retryGrace = defaultAgyRetryGraceWindow
+	}
 	nowFn := cfg.Now
 	if nowFn == nil {
 		nowFn = func() time.Time { return time.Now().UTC() }
@@ -135,6 +150,7 @@ func newAgySubagentTailer(parentSessionID string, emit func(core.CanonicalEvent)
 		pollInterval:     pollInterval,
 		observationTTL:   obsTTL,
 		throttleInterval: throttle,
+		retryGraceWindow: retryGrace,
 		now:              nowFn,
 		retiredChildren:  make(map[string]struct{}),
 		parentSpawnMeta:  make(map[int]agyPendingSpawnMeta),
@@ -227,6 +243,11 @@ func (t *agySubagentTailer) WatchChildTranscript(childNativeID, pathOrURI, paren
 	return nil
 }
 
+// HasActiveChildren reports lock-free whether any non-terminal agy child subagents are being tracked.
+func (t *agySubagentTailer) HasActiveChildren() bool {
+	return t != nil && t.activeChildren.Load() > 0
+}
+
 // RetireNative immediately stops tailing a specific child session once native ACP subagent_update
 // takes over for that child, preventing duplicate cards and events.
 func (t *agySubagentTailer) RetireNative(childSessionID string) {
@@ -237,6 +258,7 @@ func (t *agySubagentTailer) RetireNative(childSessionID string) {
 	t.mu.Lock()
 	t.retiredChildren[childSessionID] = struct{}{}
 	delete(t.children, childSessionID)
+	t.activeChildren.Store(int32(len(t.children)))
 	t.mu.Unlock()
 }
 
@@ -246,6 +268,7 @@ func (t *agySubagentTailer) RetireAllForParent() {
 	t.mu.Lock()
 	t.retiredAll = true
 	t.children = make(map[string]*agyChildWatcher)
+	t.activeChildren.Store(0)
 	t.parentTailer = nil
 	t.mu.Unlock()
 	t.Close()
@@ -260,6 +283,7 @@ func (t *agySubagentTailer) Close() {
 		return
 	}
 	t.closed = true
+	t.activeChildren.Store(0)
 	close(t.stopCh)
 	t.mu.Unlock()
 	t.wg.Wait()
@@ -332,7 +356,7 @@ func (t *agySubagentTailer) pollOnce() {
 		}
 	}
 
-	// 2. Incrementally scan each active child transcript and enforce observation TTL.
+	// 2. Incrementally scan each active child transcript and enforce retry grace & observation TTL.
 	for cid, child := range t.children {
 		if _, retired := t.retiredChildren[cid]; retired || child.terminal {
 			delete(t.children, cid)
@@ -350,6 +374,8 @@ func (t *agySubagentTailer) pollOnce() {
 			if reset {
 				child.stepMeta = make(map[int]agyChildStepMeta)
 				child.runningSteps = make(map[int]struct{})
+				child.retryErrAt = time.Time{}
+				child.retryErrMsg = ""
 			}
 			for _, line := range lines {
 				toEmit = append(toEmit, t.processChildLineLocked(child, line, now)...)
@@ -364,6 +390,16 @@ func (t *agySubagentTailer) pollOnce() {
 			continue
 		}
 
+		if !child.retryErrAt.IsZero() && t.retryGraceWindow > 0 && now.Sub(child.retryErrAt) >= t.retryGraceWindow {
+			child.status = "failed"
+			child.errMsg = firstNonEmpty(child.retryErrMsg, "subagent retry exhausted")
+			child.terminal = true
+			toEmit = append(toEmit, buildSubagentInnerEvent(child.runID, child.nativeID, "agy", core.EventSystemNotice, marshalPayload(map[string]string{"message": child.errMsg, "outcome": "failed"}), now))
+			toEmit = append(toEmit, t.buildChildLifecycleLocked(child, now, true)...)
+			delete(t.children, cid)
+			continue
+		}
+
 		if t.observationTTL > 0 && now.Sub(child.startedAt) >= t.observationTTL {
 			child.status = "unknown"
 			child.errMsg = "observation TTL expired"
@@ -372,6 +408,7 @@ func (t *agySubagentTailer) pollOnce() {
 			delete(t.children, cid)
 		}
 	}
+	t.activeChildren.Store(int32(len(t.children)))
 	t.mu.Unlock()
 
 	if t.emit != nil {
@@ -421,6 +458,7 @@ func (t *agySubagentTailer) watchChildLocked(childNativeID, validPath, parentRun
 		runningSteps: make(map[int]struct{}),
 	}
 	t.children[childNativeID] = child
+	t.activeChildren.Store(int32(len(t.children)))
 	evs := t.buildChildLifecycleLocked(child, now, true)
 	if len(evs) > 0 {
 		return &evs[0]
@@ -533,6 +571,9 @@ func (t *agySubagentTailer) processChildLineLocked(child *agyChildWatcher, line 
 	switch row.Type {
 	case "PLANNER_RESPONSE":
 		if len(row.ToolCalls) > 0 {
+			child.retryErrAt = time.Time{}
+			child.retryErrMsg = ""
+			child.errMsg = ""
 			if child.status == "" || child.status == "starting" {
 				child.status = "running"
 			}
@@ -594,6 +635,9 @@ func (t *agySubagentTailer) processChildLineLocked(child *agyChildWatcher, line 
 			out = append(out, buildSubagentInnerEvent(child.runID, child.nativeID, "agy", core.EventSystemNotice, marshalPayload(map[string]string{"message": "subagent cancelled", "outcome": "interrupted"}), ts))
 			out = append(out, t.buildChildLifecycleLocked(child, now, true)...)
 		case "DONE":
+			child.retryErrAt = time.Time{}
+			child.retryErrMsg = ""
+			child.errMsg = ""
 			// Only transition to completed when no background GENERIC tool steps remain RUNNING.
 			if len(child.runningSteps) == 0 {
 				if child.sendMsgSummary != "" && child.summary == "" {
@@ -604,6 +648,10 @@ func (t *agySubagentTailer) processChildLineLocked(child *agyChildWatcher, line 
 				out = append(out, buildSubagentInnerEvent(child.runID, child.nativeID, "agy", core.EventSystemNotice, marshalPayload(map[string]string{"message": "subagent completed", "outcome": "completed"}), ts))
 				out = append(out, t.buildChildLifecycleLocked(child, now, true)...)
 			}
+		default:
+			child.retryErrAt = time.Time{}
+			child.retryErrMsg = ""
+			child.errMsg = ""
 		}
 
 	case "GENERIC":
@@ -667,6 +715,18 @@ func (t *agySubagentTailer) processChildLineLocked(child *agyChildWatcher, line 
 
 	case "ERROR_MESSAGE":
 		errMsg := firstNonEmptyAny(row.Error, row.Content, "subagent error")
+		if isRetryableAgySubagentError(errMsg) {
+			// agy logs ERROR_MESSAGE for every retryable transient attempt (e.g. attempt 1 EOF)
+			// and retries automatically within seconds. Keep tailing during the retry grace window
+			// so transient network blips never freeze healthy children as permanently failed.
+			child.status = "running"
+			child.retryErrAt = now
+			child.retryErrMsg = truncateMsg(errMsg, 400)
+			child.latestStep = truncateMsg("上游瞬时波动，自动重试中："+errMsg, 160)
+			out = append(out, buildSubagentInnerEvent(child.runID, child.nativeID, "agy", core.EventSystemNotice, marshalPayload(map[string]string{"message": "⚠️ 上游瞬时异常，等待子 Agent 自动重试：" + child.retryErrMsg}), ts))
+			out = append(out, t.buildChildLifecycleLocked(child, now, true)...)
+			return out
+		}
 		child.status = "failed"
 		child.errMsg = truncateMsg(errMsg, 400)
 		child.terminal = true
@@ -674,14 +734,21 @@ func (t *agySubagentTailer) processChildLineLocked(child *agyChildWatcher, line 
 		out = append(out, t.buildChildLifecycleLocked(child, now, true)...)
 
 	case "SYSTEM_MESSAGE":
-		// A background task wakeup or parent message cleared pending RUNNING background tasks.
-		child.runningSteps = make(map[int]struct{})
 		stUpper := strings.ToUpper(strings.TrimSpace(row.Status))
 		if stUpper == "CANCELED" || stUpper == "CANCELLED" {
+			child.runningSteps = make(map[int]struct{})
 			child.status = "cancelled"
 			child.terminal = true
 			out = append(out, buildSubagentInnerEvent(child.runID, child.nativeID, "agy", core.EventSystemNotice, marshalPayload(map[string]string{"message": "subagent cancelled", "outcome": "interrupted"}), ts))
 			out = append(out, t.buildChildLifecycleLocked(child, now, true)...)
+			return out
+		}
+		if isAgyForceCancelNotice(row.Content) {
+			child.runningSteps = make(map[int]struct{})
+		} else if taskSteps := extractAgyTaskStepIndices(row.Content); len(taskSteps) > 0 {
+			for _, stepIdx := range taskSteps {
+				delete(child.runningSteps, stepIdx)
+			}
 		}
 	}
 
@@ -1070,6 +1137,74 @@ func isAgySubagentToolName(name string) bool {
 	return lower == "invoke_subagent" || lower == "swarm" || strings.HasSuffix(lower, ":invoke_subagent") || strings.HasSuffix(lower, ":swarm")
 }
 
+func isRetryableAgySubagentError(errMsg string) bool {
+	lower := strings.ToLower(strings.TrimSpace(errMsg))
+	if lower == "" {
+		return false
+	}
+	for _, needle := range []string{
+		"api error (attempt ",
+		": eof",
+		"unexpected eof",
+		"timeout",
+		"timed out",
+		"deadline exceeded",
+		"connection reset",
+		"connection refused",
+		"broken pipe",
+		"tls handshake",
+		"http2:",
+		" 429",
+		"status 429",
+		"rate limit",
+		"too many requests",
+		"resource_exhausted",
+		"resource exhausted",
+		" 502",
+		" 503",
+		" 504",
+		"bad gateway",
+		"service unavailable",
+		"temporarily unavailable",
+		"overloaded",
+	} {
+		if strings.Contains(lower, needle) {
+			return true
+		}
+	}
+	return lower == "eof"
+}
+
+func isAgyForceCancelNotice(content string) bool {
+	lower := strings.ToLower(content)
+	return strings.Contains(lower, "force cancellation") ||
+		strings.Contains(lower, "subagents and background tasks have been stopped")
+}
+
+func extractAgyTaskStepIndices(content string) []int {
+	matches := agyTaskStepPattern.FindAllStringSubmatch(content, -1)
+	if len(matches) == 0 {
+		return nil
+	}
+	seen := make(map[int]struct{}, len(matches))
+	out := make([]int, 0, len(matches))
+	for _, m := range matches {
+		if len(m) < 2 {
+			continue
+		}
+		n, err := strconv.Atoi(m[1])
+		if err != nil || n <= 0 {
+			continue
+		}
+		if _, dup := seen[n]; dup {
+			continue
+		}
+		seen[n] = struct{}{}
+		out = append(out, n)
+	}
+	return out
+}
+
 // --- Isolated acpHandle hooks (keeps acp_handle.go diff minimal) ---
 
 func (h *acpHandle) maybeNotifyAgySubagentSpawn(toolName, callID string) {
@@ -1087,6 +1222,7 @@ func (h *acpHandle) maybeNotifyAgySubagentSpawn(toolName, callID string) {
 	}
 	if h.agyTailer == nil {
 		h.agyTailer = newAgySubagentTailer(h.req.SessionID, func(ev core.CanonicalEvent) {
+			h.lastEventUnixNs.Store(time.Now().UnixNano())
 			h.emit(ev)
 		}, agyTailerConfig{})
 	}

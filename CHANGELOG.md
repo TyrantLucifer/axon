@@ -2,6 +2,13 @@
 
 All notable changes to **Axon** are documented in this file.
 
+## [v0.1.14] - 2026-12-28
+
+- Harden cross-engine subagent keepalive, silence heartbeat denoising, and `agy` tailer reliability:
+  - **All engines (`internal/engine`)**: Refresh parent `slot.lastActivity` & `slot.lastSubagentActivity` on both native (`EventSubagentEvent` / `EventSubagentLifecycle`) and managed (`emitManagedSubagentLifecycle` / `emitFollowUpLifecycle`) subagent progress, eliminating false Watchdog stall alerts and suppressing redundant CLI silence heartbeats while active subagents are reporting progress.
+  - **Codex (`internal/worker/cli/codex_appserver.go`)**: Refresh `lastEventUnixNs` when `fetchCodexChildThreadRead` fallback polling emits child progress events.
+  - **ACP & `agy` tailer (`internal/worker/cli/acp_handle.go`, `agy_tailer.go`)**: Keep retryable transient `ERROR_MESSAGE` events (such as `API error (attempt N): ... EOF` / `timeout` / `429` / `5xx`) in a `3m` retry grace window cleared only upon actual model recovery (`PLANNER_RESPONSE`) instead of immediately freezing healthy children as permanently `failed`; remove only the specific `task-<N>` step index on `SYSTEM_MESSAGE` instead of clearing all concurrent background tasks; refresh `lastEventUnixNs` on tailer events and guard ACP idle reaping via `agyTailer.HasActiveChildren()`.
+
 ## [v0.1.13] - 2026-12-28
 
 - Fix Web UI Markdown bare URL autolink parsing (`remarkGfmSafeAutolinks` in `web/src/utils/markdown.ts` & `MarkdownBody.tsx`):

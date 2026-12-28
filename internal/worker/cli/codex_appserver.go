@@ -3018,6 +3018,9 @@ func (h *codexAppServerHandle) fetchCodexChildThreadRead(conn *codexAppServerCon
 		turns = res.Turns
 	}
 	toEmit = h.applyCodexChildThreadReadLocked(st, turns, now)
+	if len(toEmit) > 0 {
+		h.lastEventUnixNs.Store(now.UnixNano())
+	}
 	if st.readPending {
 		st.readPending = false
 		st.readNeeded = true

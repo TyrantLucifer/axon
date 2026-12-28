@@ -525,3 +525,340 @@ func TestAgyTailerBlocksUnrelatedGenericDisclosureMismatchAndFIFO(t *testing.T) 
 		}
 	}
 }
+
+func TestAgyTailerRetryableErrorRecoversWithoutFakeFailure(t *testing.T) {
+	brainRoot := filepath.Join(t.TempDir(), "brain")
+	if err := os.MkdirAll(brainRoot, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	childCID := "43cc8545-f540-4193-8c2c-439f1e4b9a73"
+	childPath := makeAgyBrainTranscriptPath(brainRoot, childCID)
+
+	var (
+		mu     sync.Mutex
+		events []core.CanonicalEvent
+	)
+	tailer := newAgySubagentTailer("sess_parent_retry", func(ev core.CanonicalEvent) {
+		mu.Lock()
+		events = append(events, ev)
+		mu.Unlock()
+	}, agyTailerConfig{
+		AllowedRoots:     []string{brainRoot},
+		PollInterval:     10 * time.Millisecond,
+		ObservationTTL:   5 * time.Second,
+		ThrottleInterval: 5 * time.Millisecond,
+		RetryGraceWindow: 2 * time.Second,
+	})
+	defer tailer.Close()
+
+	if err := tailer.WatchChildTranscript(childCID, childPath, "", "step_4", "Chunk 1 Analyst", "Read chunk 1", "gemini-2.5-pro", 1); err != nil {
+		t.Fatal(err)
+	}
+	if !tailer.HasActiveChildren() {
+		t.Fatalf("expected HasActiveChildren()=true right after watch registration")
+	}
+
+	// Child hits a transient retryable EOF error (attempt 1) just like production agy transcripts.
+	appendFile(t, childPath, strings.Join([]string{
+		`{"step_index":5,"type":"GENERIC","status":"DONE","content":"Created At: 2026-12-28T18:14:56+08:00\nCompleted At: 2026-12-28T18:14:56+08:00\nShowing lines 1-100"}`,
+		`{"step_index":6,"source":"SYSTEM","type":"ERROR_MESSAGE","status":"DONE","error":"API error (attempt 1): request failed: Post \"https://daily-cloudcode-pa.googleapis.com/v1internal:streamGenerateContent?alt=sse\": EOF","error_code":2}`,
+	}, "\n")+"\n")
+
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		mu.Lock()
+		sawRetryStep := false
+		for _, ev := range events {
+			if ev.Type == core.EventSubagentLifecycle {
+				var lp core.SubagentLifecyclePayload
+				if json.Unmarshal(ev.Payload, &lp) == nil && strings.Contains(lp.LatestStep, "自动重试") {
+					sawRetryStep = true
+				}
+			}
+		}
+		mu.Unlock()
+		if sawRetryStep {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	// Child must still be tracked as running (NOT failed, NOT terminal) and must NOT emit outcome=failed.
+	if !tailer.HasActiveChildren() {
+		t.Fatalf("retryable ERROR_MESSAGE must NOT retire child watcher during retry grace window")
+	}
+	mu.Lock()
+	for _, ev := range events {
+		if ev.Type == core.EventSubagentLifecycle {
+			var lp core.SubagentLifecyclePayload
+			if json.Unmarshal(ev.Payload, &lp) == nil && lp.Status == "failed" {
+				mu.Unlock()
+				t.Fatalf("retryable attempt 1 EOF prematurely marked child failed: %+v", lp)
+			}
+		}
+		if ev.Type == core.EventSubagentEvent {
+			var ip core.SubagentInnerEventPayload
+			if json.Unmarshal(ev.Payload, &ip) == nil && ip.InnerType == core.EventSystemNotice {
+				if strings.Contains(string(ip.Payload), `"outcome":"failed"`) {
+					mu.Unlock()
+					t.Fatalf("retryable ERROR_MESSAGE must NOT emit terminal failed outcome: %s", string(ip.Payload))
+				}
+			}
+		}
+	}
+	mu.Unlock()
+
+	// 4 seconds later in production, agy retries and completes normally.
+	appendFile(t, childPath, strings.Join([]string{
+		`{"step_index":7,"type":"PLANNER_RESPONSE","status":"DONE","tool_calls":[{"name":"send_message","args":{"Message":"\"Chunk 1 complete report\""}}]}`,
+		`{"step_index":8,"type":"GENERIC","status":"DONE","content":"Message sent to parent."}`,
+		`{"step_index":9,"type":"PLANNER_RESPONSE","status":"DONE","content":"Report sent."}`,
+	}, "\n")+"\n")
+
+	var finalSnap core.SubagentLifecyclePayload
+	deadline = time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		mu.Lock()
+		for _, ev := range events {
+			if ev.Type == core.EventSubagentLifecycle {
+				var lp core.SubagentLifecyclePayload
+				if json.Unmarshal(ev.Payload, &lp) == nil && lp.NativeID == childCID {
+					finalSnap = lp
+				}
+			}
+		}
+		mu.Unlock()
+		if finalSnap.Status == "completed" {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if finalSnap.Status != "completed" {
+		t.Fatalf("expected recovered child to reach completed, got %+v", finalSnap)
+	}
+	if finalSnap.Error != "" {
+		t.Fatalf("expected transient error cleared after recovery, got %q", finalSnap.Error)
+	}
+	if tailer.HasActiveChildren() {
+		t.Fatalf("expected HasActiveChildren()=false after completion")
+	}
+}
+
+func TestAgyTailerRetryableErrorFailsAfterGraceWindow(t *testing.T) {
+	brainRoot := filepath.Join(t.TempDir(), "brain")
+	if err := os.MkdirAll(brainRoot, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	childCID := "52896e23-99c2-44c5-b42a-e6dde61e458f"
+	childPath := makeAgyBrainTranscriptPath(brainRoot, childCID)
+
+	var (
+		mu     sync.Mutex
+		events []core.CanonicalEvent
+	)
+	tailer := newAgySubagentTailer("sess_parent_grace", func(ev core.CanonicalEvent) {
+		mu.Lock()
+		events = append(events, ev)
+		mu.Unlock()
+	}, agyTailerConfig{
+		AllowedRoots:     []string{brainRoot},
+		PollInterval:     10 * time.Millisecond,
+		ObservationTTL:   5 * time.Second,
+		ThrottleInterval: 5 * time.Millisecond,
+		RetryGraceWindow: 50 * time.Millisecond,
+	})
+	defer tailer.Close()
+
+	if err := tailer.WatchChildTranscript(childCID, childPath, "", "", "Stalled Child", "Task", "", 1); err != nil {
+		t.Fatal(err)
+	}
+	appendFile(t, childPath, `{"step_index":1,"type":"ERROR_MESSAGE","status":"DONE","error":"API error (attempt 8): request failed: Post \"https://example.invalid\": EOF"}`+"\n")
+	// An unrelated background command finishing while the model is still down must NOT cancel retry grace timeout.
+	appendFile(t, childPath, strings.Join([]string{
+		`{"step_index":2,"type":"SYSTEM_MESSAGE","status":"DONE","content":"Background task finished"}`,
+		`{"step_index":3,"type":"GENERIC","status":"DONE","exit_code":0,"content":"build output"}`,
+	}, "\n")+"\n")
+
+	var finalSnap core.SubagentLifecyclePayload
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		mu.Lock()
+		for _, ev := range events {
+			if ev.Type == core.EventSubagentLifecycle {
+				var lp core.SubagentLifecyclePayload
+				if json.Unmarshal(ev.Payload, &lp) == nil && lp.NativeID == childCID {
+					finalSnap = lp
+				}
+			}
+		}
+		mu.Unlock()
+		if finalSnap.Status == "failed" {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if finalSnap.Status != "failed" || !strings.Contains(finalSnap.Error, "attempt 8") {
+		t.Fatalf("expected child to fail after retry grace window expiry, got %+v", finalSnap)
+	}
+	if tailer.HasActiveChildren() {
+		t.Fatalf("expected HasActiveChildren()=false after retry grace timeout")
+	}
+}
+
+func TestAgyTailerMultiBackgroundTasksNotPrematurelyCompleted(t *testing.T) {
+	brainRoot := filepath.Join(t.TempDir(), "brain")
+	if err := os.MkdirAll(brainRoot, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	childCID := "a3167743-a9d9-4184-a55c-e85fbe841a62"
+	childPath := makeAgyBrainTranscriptPath(brainRoot, childCID)
+
+	var (
+		mu     sync.Mutex
+		events []core.CanonicalEvent
+	)
+	tailer := newAgySubagentTailer("sess_parent_bg", func(ev core.CanonicalEvent) {
+		mu.Lock()
+		events = append(events, ev)
+		mu.Unlock()
+	}, agyTailerConfig{
+		AllowedRoots:     []string{brainRoot},
+		PollInterval:     10 * time.Millisecond,
+		ObservationTTL:   5 * time.Second,
+		ThrottleInterval: 5 * time.Millisecond,
+	})
+	defer tailer.Close()
+
+	if err := tailer.WatchChildTranscript(childCID, childPath, "", "", "Track 1 Builder", "Build Java + Console", "", 1); err != nil {
+		t.Fatal(err)
+	}
+
+	// Launch TWO concurrent background tasks (step 124 Maven + step 126 Console), then receive an unnumbered
+	// SYSTEM_MESSAGE plus ONLY task-126 finishing — task-124 must remain active!
+	appendFile(t, childPath, strings.Join([]string{
+		`{"step_index":123,"type":"PLANNER_RESPONSE","status":"DONE","tool_calls":[{"name":"run_command","args":{"CommandLine":"\"mvn test\""}}]}`,
+		`{"step_index":124,"type":"GENERIC","status":"RUNNING","content":"Tool is running as a background task with task id: ` + childCID + `/task-124"}`,
+		`{"step_index":125,"type":"PLANNER_RESPONSE","status":"DONE","tool_calls":[{"name":"run_command","args":{"CommandLine":"\"npm run build\""}}]}`,
+		`{"step_index":126,"type":"GENERIC","status":"RUNNING","content":"Tool is running as a background task with task id: ` + childCID + `/task-126"}`,
+		`{"step_index":127,"type":"PLANNER_RESPONSE","status":"DONE","content":"Waiting for Maven and Console builds."}`,
+		`{"step_index":1270,"type":"SYSTEM_MESSAGE","status":"DONE","content":"Background task finished"}`,
+		`{"step_index":128,"type":"SYSTEM_MESSAGE","status":"DONE","content":"<SYSTEM_MESSAGE>\n[Message] sender=` + childCID + `/task-126 content=Task id \"` + childCID + `/task-126\" finished"}`,
+		`{"step_index":129,"type":"PLANNER_RESPONSE","status":"DONE","content":"Console build succeeded; waiting for Maven test-compile to finish."}`,
+	}, "\n")+"\n")
+
+	// Wait until step 129 delta is processed; child MUST still be running (task-124 still active!).
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		mu.Lock()
+		sawWaiting := false
+		for _, ev := range events {
+			if ev.Type == core.EventSubagentEvent && strings.Contains(string(ev.Payload), "waiting for Maven") {
+				sawWaiting = true
+			}
+		}
+		mu.Unlock()
+		if sawWaiting {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	if !tailer.HasActiveChildren() {
+		t.Fatalf("child must remain active while task-124 is still running")
+	}
+	mu.Lock()
+	for _, ev := range events {
+		if ev.Type == core.EventSubagentLifecycle {
+			var lp core.SubagentLifecyclePayload
+			if json.Unmarshal(ev.Payload, &lp) == nil && lp.Status == "completed" {
+				mu.Unlock()
+				t.Fatalf("child prematurely completed when only task-126 finished while task-124 remained running: %+v", lp)
+			}
+		}
+	}
+	mu.Unlock()
+
+	// Now task-124 also finishes and child sends final completion response.
+	appendFile(t, childPath, strings.Join([]string{
+		`{"step_index":130,"type":"SYSTEM_MESSAGE","status":"DONE","content":"<SYSTEM_MESSAGE>\n[Message] sender=` + childCID + `/task-124 content=Task id \"` + childCID + `/task-124\" finished"}`,
+		`{"step_index":131,"type":"PLANNER_RESPONSE","status":"DONE","content":"All Maven and Console builds passed."}`,
+	}, "\n")+"\n")
+
+	var finalSnap core.SubagentLifecyclePayload
+	deadline = time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		mu.Lock()
+		for _, ev := range events {
+			if ev.Type == core.EventSubagentLifecycle {
+				var lp core.SubagentLifecyclePayload
+				if json.Unmarshal(ev.Payload, &lp) == nil && lp.NativeID == childCID {
+					finalSnap = lp
+				}
+			}
+		}
+		mu.Unlock()
+		if finalSnap.Status == "completed" {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if finalSnap.Status != "completed" {
+		t.Fatalf("expected child to complete once both task-126 and task-124 finished, got %+v", finalSnap)
+	}
+}
+
+func TestAgyTailerNonRetryableErrorFailsImmediately(t *testing.T) {
+	brainRoot := filepath.Join(t.TempDir(), "brain")
+	if err := os.MkdirAll(brainRoot, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	childCID := "99998888-7777-6666-5555-444433332222"
+	childPath := makeAgyBrainTranscriptPath(brainRoot, childCID)
+
+	var (
+		mu     sync.Mutex
+		events []core.CanonicalEvent
+	)
+	tailer := newAgySubagentTailer("sess_parent_fatal", func(ev core.CanonicalEvent) {
+		mu.Lock()
+		events = append(events, ev)
+		mu.Unlock()
+	}, agyTailerConfig{
+		AllowedRoots:     []string{brainRoot},
+		PollInterval:     10 * time.Millisecond,
+		ObservationTTL:   5 * time.Second,
+		RetryGraceWindow: 5 * time.Minute,
+	})
+	defer tailer.Close()
+
+	if err := tailer.WatchChildTranscript(childCID, childPath, "", "", "Fatal Child", "Task", "", 1); err != nil {
+		t.Fatal(err)
+	}
+	appendFile(t, childPath, `{"step_index":1,"type":"ERROR_MESSAGE","status":"DONE","error":"invalid_argument: model schema rejected"}`+"\n")
+
+	var finalSnap core.SubagentLifecyclePayload
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		mu.Lock()
+		for _, ev := range events {
+			if ev.Type == core.EventSubagentLifecycle {
+				var lp core.SubagentLifecyclePayload
+				if json.Unmarshal(ev.Payload, &lp) == nil && lp.NativeID == childCID {
+					finalSnap = lp
+				}
+			}
+		}
+		mu.Unlock()
+		if finalSnap.Status == "failed" {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if finalSnap.Status != "failed" || !strings.Contains(finalSnap.Error, "invalid_argument") {
+		t.Fatalf("expected non-retryable ERROR_MESSAGE to fail immediately, got %+v", finalSnap)
+	}
+}

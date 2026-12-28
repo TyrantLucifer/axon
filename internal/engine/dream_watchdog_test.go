@@ -11,6 +11,7 @@ import (
 	"github.com/TyrantLucifer/axon/internal/core"
 	"github.com/TyrantLucifer/axon/internal/onecontext"
 	"github.com/TyrantLucifer/axon/internal/store"
+	"github.com/TyrantLucifer/axon/internal/worker"
 	"github.com/TyrantLucifer/axon/internal/worker/mock"
 )
 
@@ -166,5 +167,144 @@ func TestWatchdogExponentialBackoffAndStallDetection(t *testing.T) {
 	// Second check 1 minute later must respect 2.5x backoff (25m) and NOT re-fire!
 	if again := mgr.checkStalledWorkersAt(ctx, now.Add(time.Minute)); len(again) != 0 {
 		t.Fatalf("expected backoff to suppress immediate repeat alert, got %+v", again)
+	}
+}
+
+type scriptWorkerHandle struct {
+	events chan core.CanonicalEvent
+}
+
+func (h *scriptWorkerHandle) Prompt(context.Context, worker.PromptInput) error { return nil }
+func (h *scriptWorkerHandle) RespondApproval(context.Context, string, core.ApprovalDecision) error {
+	return nil
+}
+func (h *scriptWorkerHandle) Cancel(context.Context) error       { return nil }
+func (h *scriptWorkerHandle) NativeSessionID() string            { return "" }
+func (h *scriptWorkerHandle) Events() <-chan core.CanonicalEvent { return h.events }
+func (h *scriptWorkerHandle) Close() error                       { return nil }
+
+func TestSubagentActivityRefreshesParentWatchdogAndSuppressesSilenceHeartbeat(t *testing.T) {
+	ctx := context.Background()
+	tmp := t.TempDir()
+	st, err := store.Open(filepath.Join(tmp, "axon.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	mgr := NewManager(Options{
+		DataDir:  tmp,
+		Store:    st,
+		Bus:      core.NewEventBus(),
+		Router:   core.NewRouter("mock", "mock"),
+		Watchdog: core.WatchdogConfig{Enabled: true, StallMinutes: 10, NotifyFeishu: false},
+	})
+	defer mgr.Close()
+	mgr.RegisterWorker(mock.New())
+
+	sess, err := mgr.CreateSession(ctx, "多引擎子任务保活测试", "", "mock")
+	if err != nil {
+		t.Fatal(err)
+	}
+	slot, err := mgr.getOrCreateSlot(sess.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	now := time.Now().UTC()
+	h := &scriptWorkerHandle{events: make(chan core.CanonicalEvent, 16)}
+	slot.mu.Lock()
+	slot.running = true
+	slot.handle = h
+	slot.adapter = "codex"
+	slot.phase = "responding"
+	slot.startedAt = now.Add(-15 * time.Minute)
+	slot.lastActivity = now.Add(-13 * time.Minute)
+	slot.stalled = true
+	slot.stallAlerts = 1
+	slot.stallDiagnosis = "stale"
+	slot.mu.Unlock()
+
+	// 1. Managed subagent progress (e.g. axon_invoke_agent wait=true on codex/claude/agy)
+	// must refresh parent lastActivity, clear stalled state, and prevent Watchdog false alerts.
+	mgr.emitManagedSubagentLifecycle(ctx, core.DelegationTask{
+		ID:              "dlg_keepalive_1",
+		ParentSessionID: sess.ID,
+		ChildSessionID:  "sess_child_keepalive",
+		PresetName:      "MR 审查官",
+		Worker:          "codex",
+		Status:          "running",
+		CreatedAt:       now.Add(-2 * time.Minute),
+	}, "运行单测", 3, 12, true)
+
+	if alerts := mgr.checkStalledWorkersAt(ctx, time.Now().UTC()); len(alerts) != 0 {
+		t.Fatalf("expected managed subagent progress to prevent watchdog alert, got %+v", alerts)
+	}
+	slot.mu.Lock()
+	if slot.stalled || slot.stallAlerts != 0 || slot.lastSubagentActivity.IsZero() {
+		slot.mu.Unlock()
+		t.Fatalf("expected stalled flags cleared and lastSubagentActivity recorded")
+	}
+	// Age lastActivity again to verify native EventSubagentEvent + heartbeat suppression in pump.
+	slot.lastActivity = now.Add(-13 * time.Minute)
+	slot.lastSubagentActivity = time.Time{}
+	slot.mu.Unlock()
+
+	go mgr.pumpWorkerEvents(sess.ID, "codex", slot, h)
+
+	// 2. Native EventSubagentEvent refreshes lastActivity and suppresses noisy CLI silence heartbeat.
+	innerPayload, _ := json.Marshal(core.SubagentInnerEventPayload{
+		RunID:     "codex_sub_1",
+		NativeID:  "thr_child_1",
+		Engine:    "codex",
+		InnerType: core.EventWorkerToolCall,
+		Payload:   json.RawMessage(`{"tool":"run_command","summary":"go test"}`),
+	})
+	h.events <- core.CanonicalEvent{Type: core.EventSubagentEvent, Payload: innerPayload}
+	h.events <- core.CanonicalEvent{
+		Type:    core.EventSystemNotice,
+		Payload: json.RawMessage(`{"message":"后台仍在运行（已静默 95s 无新事件；可能在执行耗时命令或等待子任务，可稍候或发送 /stop 中断）"}`),
+	}
+	// Terminal notice must NEVER be suppressed.
+	h.events <- core.CanonicalEvent{
+		Type:    core.EventSystemNotice,
+		Payload: json.RawMessage(`{"message":"turn completed","outcome":"completed"}`),
+	}
+	close(h.events)
+
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		slot.mu.Lock()
+		running := slot.running
+		slot.mu.Unlock()
+		if !running {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	replayed, err := mgr.ReplayEvents(ctx, sess.ID, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sawTerminal := false
+	for _, ev := range replayed {
+		if ev.Type == core.EventSystemNotice && strings.Contains(string(ev.Payload), "后台仍在运行（已静默 95s") {
+			t.Fatalf("expected redundant CLI silence heartbeat to be suppressed during active subagent progress")
+		}
+		if ev.Type == core.EventSystemNotice && strings.Contains(string(ev.Payload), `"outcome":"completed"`) {
+			sawTerminal = true
+		}
+	}
+	if !sawTerminal {
+		t.Fatalf("expected terminal completion notice to be preserved")
+	}
+
+	// 3. Verify silence heartbeat helper strictly matches only non-terminal silence notices.
+	if !isWorkerSilenceHeartbeatNotice(json.RawMessage(`{"message":"后台仍在运行（已静默 120s 无新事件；...）"}`)) {
+		t.Fatalf("expected silence heartbeat notice to match")
+	}
+	if isWorkerSilenceHeartbeatNotice(json.RawMessage(`{"message":"后台仍在运行（已静默 120s）","outcome":"failed"}`)) {
+		t.Fatalf("terminal notice must never match silence heartbeat filter")
 	}
 }

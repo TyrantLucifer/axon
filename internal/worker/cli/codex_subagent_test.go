@@ -856,3 +856,85 @@ func TestCodexQuarantineRejectsStaleReadAndUnregisteredChildNotPolled(t *testing
 		t.Fatalf("quarantineThread must clear childRunsByThread")
 	}
 }
+
+func TestCodexChildThreadReadRefreshesParentLastEventTimestamp(t *testing.T) {
+	script := `#!/usr/bin/env python3
+import json, sys
+
+def send(obj):
+    sys.stdout.write(json.dumps(obj) + "\n")
+    sys.stdout.flush()
+
+for line in sys.stdin:
+    line = line.strip()
+    if not line:
+        continue
+    req = json.loads(line)
+    m = req.get("method", "")
+    rid = req.get("id")
+    params = req.get("params") or {}
+    if m == "initialize":
+        send({"id": rid, "result": {"serverInfo": {"name": "fake-codex"}}})
+    elif m == "thread/start":
+        send({"id": rid, "result": {"thread": {"id": "thr_parent_hb"}}})
+    elif m == "thread/read":
+        send({
+            "id": rid,
+            "result": {
+                "thread": {
+                    "id": params.get("threadId", ""),
+                    "turns": [{
+                        "id": "turn_child_1",
+                        "status": "running",
+                        "items": [{
+                            "id": "item_cmd_1",
+                            "type": "commandExecution",
+                            "status": "running",
+                            "command": "go test ./..."
+                        }]
+                    }]
+                }
+            }
+        })
+    elif m == "turn/start":
+        tid = params.get("threadId", "")
+        send({"id": rid, "result": {"turn": {"id": "turn_1", "status": "inProgress"}}})
+        send({"method": "turn/started", "params": {"threadId": tid, "turn": {"id": "turn_1"}}})
+        send({"method": "turn/completed", "params": {"threadId": tid, "turn": {"id": "turn_1", "status": "completed"}}})
+    elif rid is not None:
+        send({"id": rid, "result": {}})
+`
+	pyFile := writeTempScript(t, "fake_codex_child_hb.py", script)
+	drv := &fakeCodexAppServerTestDriver{scriptPath: pyFile}
+	pool := newCodexAppServerPool("codex-child-hb-test")
+	defer func() { _ = pool.Close() }()
+
+	h := newCodexAppServerHandle(drv, pool, worker.StartWorkerReq{SessionID: "sess_codex_hb"})
+	defer func() { _ = h.Close() }()
+
+	if err := h.Prompt(context.Background(), worker.PromptInput{Text: "init"}); err != nil {
+		t.Fatalf("Prompt failed: %v", err)
+	}
+	_, outcome := collectCodexAllEvents(t, h, 5*time.Second)
+	if outcome != "completed" {
+		t.Fatalf("expected completed, got %q", outcome)
+	}
+
+	h.mu.Lock()
+	conn := h.conn
+	st := h.newChildRunStateLocked("thr_child_hb", "call_hb", "Run tests", time.Now().UTC())
+	st.registered = true
+	h.childRunsByThread["thr_child_hb"] = st
+	h.mu.Unlock()
+
+	staleTS := time.Now().Add(-5 * time.Minute).UnixNano()
+	h.lastEventUnixNs.Store(staleTS)
+
+	h.childReadSem <- struct{}{}
+	h.wg.Add(1)
+	h.fetchCodexChildThreadRead(conn, "thr_child_hb", st)
+
+	if got := h.lastEventUnixNs.Load(); got <= staleTS {
+		t.Fatalf("expected fetchCodexChildThreadRead with child events to refresh lastEventUnixNs (> %d), got %d", staleTS, got)
+	}
+}

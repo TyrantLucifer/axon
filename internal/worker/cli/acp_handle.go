@@ -2574,6 +2574,9 @@ func (h *acpHandle) hasActiveSubagentsLocked() bool {
 			return true
 		}
 	}
+	if h.agyTailer != nil && h.agyTailer.HasActiveChildren() {
+		return true
+	}
 	return false
 }
 
