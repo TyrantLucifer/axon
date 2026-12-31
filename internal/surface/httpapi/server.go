@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 
+	"github.com/TyrantLucifer/axon/internal/backup"
 	"github.com/TyrantLucifer/axon/internal/command"
 	"github.com/TyrantLucifer/axon/internal/core"
 	"github.com/TyrantLucifer/axon/internal/engines"
@@ -30,6 +31,7 @@ type Server struct {
 	usage          *usage.Service
 	scheduler      *scheduler.Service
 	upgrader       *upgrade.Manager
+	backup         *backup.Service
 	terms          *terminalHub
 }
 
@@ -178,6 +180,14 @@ func (s *Server) Register(mux *http.ServeMux) {
 	mux.HandleFunc("/api/v1/agents/", s.handleAgentSubroutes)
 	mux.HandleFunc("/api/v1/nodes", s.handleNodes)
 	mux.HandleFunc("/api/v1/nodes/", s.handleNodeSubroutes)
+	mux.HandleFunc("/api/v1/backup/overview", s.handleBackupOverview)
+	mux.HandleFunc("/api/v1/backup/targets", s.handleBackupTargets)
+	mux.HandleFunc("/api/v1/backup/targets/test", s.handleBackupTestDraft)
+	mux.HandleFunc("/api/v1/backup/targets/", s.handleBackupTargetSubroutes)
+	mux.HandleFunc("/api/v1/backup/schedule", s.handleBackupSchedule)
+	mux.HandleFunc("/api/v1/backup/runs", s.handleBackupRuns)
+	mux.HandleFunc("/api/v1/backup/export", s.handleBackupExport)
+	mux.HandleFunc("/api/v1/backup/export/", s.handleBackupExportSubroutes)
 	mux.HandleFunc("/api/v1/super/", s.handleSuperSubroutes)
 	mux.HandleFunc("/api/v1/world/", s.handleWorldSubroutes)
 	mux.HandleFunc("/api/v1/decisions/", s.handleDecisionSubroutes)

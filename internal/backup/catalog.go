@@ -327,7 +327,7 @@ func snapshotSQLiteHot(ctx context.Context, srcPath, dstPath string) (int, error
 func isAlwaysExcluded(rel string, isDir bool) bool {
 	if isDir {
 		switch rel {
-		case "worktrees", "upgrades", "router/scratch":
+		case "worktrees", "upgrades", "router/scratch", ".backup-exports":
 			return true
 		}
 		base := path.Base(rel)
@@ -342,12 +342,13 @@ func isAlwaysExcluded(rel string, isDir bool) bool {
 	case "axon.db", "axon.db-wal", "axon.db-shm", "axon.db-journal",
 		"axond.pid", "axond.sock", "axond.log",
 		"upgrade.log", "upgrade_status.json", "upgrade_target.json",
-		"backup_cache.json":
+		"backup_cache.json", "backup_runs.json":
 		return true
 	}
 	if strings.HasPrefix(rel, "worktrees/") ||
 		strings.HasPrefix(rel, "upgrades/") ||
-		strings.HasPrefix(rel, "router/scratch/") {
+		strings.HasPrefix(rel, "router/scratch/") ||
+		strings.HasPrefix(rel, ".backup-exports/") {
 		return true
 	}
 	// Exclude top-level lock files and transient temp files.

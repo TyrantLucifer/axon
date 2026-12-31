@@ -1861,3 +1861,170 @@ export interface SlashCommandResult {
     message_id?: string;
   };
 }
+
+export interface BackupTargetConfig {
+  name: string;
+  type: "local" | "s3" | "gcs" | "webdav" | "rclone" | "exec" | string;
+  preset?: string;
+  prefix?: string;
+  path?: string;
+  endpoint?: string;
+  region?: string;
+  bucket?: string;
+  path_style?: boolean;
+  access_key?: string;
+  access_key_env?: string;
+  secret_key?: string;
+  secret_key_env?: string;
+  service_account_file?: string;
+  service_account_json?: string;
+  service_account_json_env?: string;
+  access_token_env?: string;
+  username?: string;
+  password?: string;
+  password_env?: string;
+  remote?: string;
+  rclone_bin?: string;
+  command?: string;
+  args?: string[];
+  encrypted: boolean;
+  passphrase_env?: string;
+  passphrase_file?: string;
+  created_at?: string;
+  updated_at?: string;
+}
+
+export interface BackupRunRecord {
+  id: string;
+  target: string;
+  op: "push" | "prune" | "export" | string;
+  trigger: "manual" | "scheduled" | string;
+  status: "success" | "failed" | string;
+  snapshot_id?: string;
+  file_count?: number;
+  chunks_uploaded?: number;
+  chunks_reused?: number;
+  bytes_uploaded?: number;
+  total_bytes?: number;
+  deleted_chunks?: number;
+  reclaimed_bytes?: number;
+  duration_seconds: number;
+  error?: string;
+  started_at: string;
+  finished_at: string;
+}
+
+export interface BackupTargetSummary {
+  config: BackupTargetConfig;
+  has_access_key: boolean;
+  has_secret_key: boolean;
+  has_password: boolean;
+  has_service_account_json: boolean;
+  passphrase_configured: boolean;
+  last_run?: BackupRunRecord;
+}
+
+export interface BackupDataDirBreakdown {
+  data_dir: string;
+  hostname: string;
+  db_bytes: number;
+  vault_bytes: number;
+  sessions_bytes: number;
+  imported_bytes: number;
+  other_core_bytes: number;
+  total_migratable_bytes: number;
+  excluded_bytes: number;
+  computed_at: string;
+}
+
+export interface BackupSchedulePolicy {
+  enabled: boolean;
+  cadence: "hourly" | "every_6h" | "every_12h" | "daily" | "weekly" | string;
+  hour: number;
+  minute: number;
+  weekday: number;
+  targets?: string[];
+  auto_prune: boolean;
+  keep_last: number;
+  keep_daily: number;
+  keep_weekly: number;
+  exclude_imported?: boolean;
+  exclude_secrets?: boolean;
+  last_run_at?: string;
+}
+
+export interface BackupActiveJob {
+  id: string;
+  op: string;
+  target?: string;
+  trigger: string;
+  message: string;
+  started_at: string;
+}
+
+export interface BackupS3PresetInfo {
+  name: string;
+  description: string;
+  default_region: string;
+  default_endpoint: string;
+  path_style: boolean;
+}
+
+export interface BackupOverviewResponse {
+  breakdown: BackupDataDirBreakdown;
+  targets: BackupTargetSummary[];
+  schedule: BackupSchedulePolicy;
+  next_run_at?: string;
+  active_job?: BackupActiveJob;
+  recent_runs: BackupRunRecord[];
+  registered_drivers: string[];
+  s3_presets: BackupS3PresetInfo[];
+}
+
+export interface BackupSnapshotSummary {
+  id: string;
+  parent_id?: string;
+  created_at: string;
+  hostname: string;
+  axon_version: string;
+  file_count: number;
+  symlink_count: number;
+  total_bytes: number;
+}
+
+export interface BackupVerifyReport {
+  snapshots_checked: number;
+  chunks_referenced: number;
+  chunks_present: number;
+  chunks_verified: number;
+  missing_chunks?: string[];
+  corrupt_chunks?: string[];
+  ok: boolean;
+}
+
+export interface BackupPruneReport {
+  kept_snapshots?: string[];
+  deleted_snapshots?: string[];
+  deleted_chunks: number;
+  reclaimed_bytes: number;
+  dry_run: boolean;
+}
+
+export interface BackupExportReport {
+  output_path: string;
+  encrypted: boolean;
+  file_count: number;
+  symlink_count: number;
+  uncompressed_bytes: number;
+  archive_bytes: number;
+  excluded_count: number;
+  sqlite_schema_version: number;
+}
+
+export interface BackupStagedExportInfo {
+  id: string;
+  filename: string;
+  download_url: string;
+  expires_at: string;
+  report: BackupExportReport;
+}

@@ -9,6 +9,7 @@ export type SettingsSection =
   | "feishu"
   | "infra"
   | "extensions"
+  | "backup"
   | "system";
 
 export type RightDrawerKind =

@@ -253,6 +253,7 @@ func main() {
 
 	usageSvc := usage.NewService(st, homeDir, dataDir)
 	schedSvc := scheduler.NewService(st, bus, mgr)
+	backupSvc := backup.NewService(dataDir)
 
 	extMgr := onecontext.NewExtensionManager(homeDir, dataDir)
 	mgr.SetSkillWriter(&extSkillWriterAdapter{ext: extMgr})
@@ -312,6 +313,7 @@ func main() {
 	apiSrv.SetUsage(usageSvc)
 	apiSrv.SetScheduler(schedSvc)
 	apiSrv.SetUpgrader(upgrader)
+	apiSrv.SetBackup(backupSvc)
 	apiSrv.Register(mux)
 	apiSrv.RegisterAuthRoutes(mux, authMgr)
 	mux.Handle("/mcp", mcpServer)
@@ -384,6 +386,7 @@ func main() {
 	apiSrv.SetCustomCommandStore(feishuBridge.CustomCommandManager())
 	schedSvc.SetNotifier(feishuBridge.NotifyScheduleRun)
 	schedSvc.Start(ctx)
+	backupSvc.Start(ctx)
 	mgr.SetDreamNotifier(feishuBridge.NotifyDreamRun)
 	mgr.SetWatchdogNotifier(feishuBridge.NotifyWatchdogStall)
 	mgr.SetTodoReminderNotifier(feishuBridge)

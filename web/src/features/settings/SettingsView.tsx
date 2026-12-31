@@ -5,6 +5,7 @@ import {
   BookOpen,
   Bot,
   Cpu,
+  HardDriveDownload,
   Layers,
   MessageSquare,
   Puzzle,
@@ -25,6 +26,7 @@ import { normalizeThemeId } from "../../components/ThemeMenu";
 import { UsagePanel } from "../../components/UsagePanel";
 import { useUIStore, type SettingsSection } from "../../stores/uiStore";
 import type { AgentPreset, NodeInfo, Project, Session, WorkerInfo } from "../../types";
+import { BackupPanel } from "./BackupPanel";
 import { CommandsPanel } from "./CommandsPanel";
 import { ComplianceRoutingPanel } from "./ComplianceRoutingPanel";
 import { SystemUpgradePanel } from "./SystemUpgradePanel";
@@ -44,6 +46,7 @@ const NAV_ITEMS: Array<{
   { id: "feishu", label: "飞书集成", icon: <MessageSquare size={15} /> },
   { id: "infra", label: "引擎与节点", icon: <Server size={15} /> },
   { id: "extensions", label: "专家与扩展", icon: <Puzzle size={15} /> },
+  { id: "backup", label: "备份与迁移", icon: <HardDriveDownload size={15} /> },
   { id: "system", label: "系统与升级", icon: <Wrench size={15} /> },
 ];
 
@@ -263,6 +266,8 @@ export function SettingsView({ onOpenSession, onOpenWorkspace }: SettingsViewPro
               )}
             </div>
           )}
+
+          {settingsSection === "backup" && <BackupPanel />}
 
           {settingsSection === "system" && <SystemUpgradePanel />}
         </div>

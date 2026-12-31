@@ -103,6 +103,8 @@ func execBackupCommand(ctx context.Context, args []string) error {
 		return runBackupVerify(ctx, args[1:])
 	case "prune":
 		return runBackupPrune(ctx, args[1:])
+	case "schedule":
+		return runBackupSchedule(args[1:])
 	default:
 		printBackupUsage()
 		return fmt.Errorf("unknown backup subcommand %q", args[0])
@@ -122,8 +124,8 @@ Offline Single-File Migration (Full Primary State by Default):
                      [--keep-local-network-config] [--keep-worktrees]
                      [--passphrase-env ENV] [--passphrase-file FILE] [--dry-run] [--force] [--json]
 
-Pluggable Storage Targets (local | s3 [qiniu/gcs-s3/oss/cos/r2/tos/minio] | exec):
-  axon backup target add <name> --type <local|s3|exec> [driver flags...] [--overwrite]
+Pluggable Storage Targets (local | s3 [qiniu/gcs-s3/oss/cos/r2/tos/minio] | gcs | webdav | rclone | exec):
+  axon backup target add <name> --type <local|s3|gcs|webdav|rclone|exec> [driver flags...] [--overwrite]
   axon backup target list [--data-dir DIR] [--json]
   axon backup target test <name> [--data-dir DIR]
   axon backup target remove <name> [--data-dir DIR]
@@ -134,7 +136,8 @@ Incremental Cloud/Local Snapshots (Content-Addressed Deduplication):
   axon backup restore --target <name> [--snapshot latest|<id>] [--remap-path old=new]...
                       [--keep-local-network-config] [--dry-run] [--force] [--json]
   axon backup verify --target <name> [--read-data] [--data-dir DIR] [--json]
-  axon backup prune --target <name> [--keep-last 10] [--keep-daily 7] [--keep-weekly 4] [--dry-run] [--json]`)
+  axon backup prune --target <name> [--keep-last 10] [--keep-daily 7] [--keep-weekly 4] [--dry-run] [--json]
+  axon backup schedule [show | set --enable|--disable --cadence daily --hour 4 --minute 0 ...]`)
 }
 
 func resolveBackupPassphrase(direct, envName, filePath string) (string, error) {
@@ -320,19 +323,27 @@ func runBackupTargetAdd(args []string) error {
 	name := args[0]
 	fs := flag.NewFlagSet("backup target add", flag.ContinueOnError)
 	dataDir := fs.String("data-dir", defaultBackupDataDir(), "Axon data directory")
-	driverType := fs.String("type", "", "storage driver type (local | s3 | exec)")
+	driverType := fs.String("type", "", "storage driver type (local | s3 | gcs | webdav | rclone | exec)")
 	preset := fs.String("preset", "", "S3 provider preset (qiniu | gcs-s3 | s3 | oss | cos | r2 | tos | minio)")
 	prefix := fs.String("prefix", "", "optional key prefix inside storage target")
 	pathFlag := fs.String("path", "", "directory path (for --type local)")
-	endpoint := fs.String("endpoint", "", "S3 endpoint URL")
+	endpoint := fs.String("endpoint", "", "S3 / GCS / WebDAV endpoint URL")
 	region := fs.String("region", "", "S3 region")
-	bucket := fs.String("bucket", "", "S3 bucket name")
+	bucket := fs.String("bucket", "", "S3 / GCS bucket name")
 	pathStyle := fs.Bool("path-style", false, "force S3 path-style addressing")
 	virtualHost := fs.Bool("virtual-host", false, "force S3 virtual-hosted-style addressing")
 	ak := fs.String("access-key", "", "S3 access key (prefer --access-key-env)")
 	akEnv := fs.String("access-key-env", "", "env var holding S3 access key")
 	sk := fs.String("secret-key", "", "S3 secret key (prefer --secret-key-env)")
 	skEnv := fs.String("secret-key-env", "", "env var holding S3 secret key")
+	saFile := fs.String("service-account-file", "", "GCS Service Account JSON file path (for --type gcs)")
+	saEnv := fs.String("service-account-env", "", "env var holding GCS Service Account JSON (for --type gcs)")
+	tokEnv := fs.String("access-token-env", "", "env var holding GCS bearer access token (for --type gcs)")
+	username := fs.String("username", "", "WebDAV username (for --type webdav)")
+	password := fs.String("password", "", "WebDAV password (prefer --password-env)")
+	passwordEnv := fs.String("password-env", "", "env var holding WebDAV password")
+	remote := fs.String("remote", "", "rclone remote specification e.g. gdrive:axon-backup (for --type rclone)")
+	rcloneBin := fs.String("rclone-bin", "", "optional path to rclone binary (default: rclone)")
 	command := fs.String("command", "", "external adapter executable (for --type exec)")
 	var cmdArgs backupMultiFlag
 	fs.Var(&cmdArgs, "arg", "extra argument for exec command (repeatable)")
@@ -366,23 +377,31 @@ func runBackupTargetAdd(args []string) error {
 	}
 
 	cfg := backup.TargetConfig{
-		Name:           name,
-		Type:           typ,
-		Preset:         strings.TrimSpace(*preset),
-		Prefix:         strings.TrimSpace(*prefix),
-		Path:           strings.TrimSpace(*pathFlag),
-		Endpoint:       strings.TrimSpace(*endpoint),
-		Region:         strings.TrimSpace(*region),
-		Bucket:         strings.TrimSpace(*bucket),
-		AccessKey:      strings.TrimSpace(*ak),
-		AccessKeyEnv:   strings.TrimSpace(*akEnv),
-		SecretKey:      strings.TrimSpace(*sk),
-		SecretKeyEnv:   strings.TrimSpace(*skEnv),
-		Command:        strings.TrimSpace(*command),
-		Args:           cmdArgs,
-		Encrypted:      encrypted,
-		PassphraseEnv:  strings.TrimSpace(*passEnv),
-		PassphraseFile: strings.TrimSpace(*passFile),
+		Name:                  name,
+		Type:                  typ,
+		Preset:                strings.TrimSpace(*preset),
+		Prefix:                strings.TrimSpace(*prefix),
+		Path:                  strings.TrimSpace(*pathFlag),
+		Endpoint:              strings.TrimSpace(*endpoint),
+		Region:                strings.TrimSpace(*region),
+		Bucket:                strings.TrimSpace(*bucket),
+		AccessKey:             strings.TrimSpace(*ak),
+		AccessKeyEnv:          strings.TrimSpace(*akEnv),
+		SecretKey:             strings.TrimSpace(*sk),
+		SecretKeyEnv:          strings.TrimSpace(*skEnv),
+		ServiceAccountFile:    strings.TrimSpace(*saFile),
+		ServiceAccountJSONEnv: strings.TrimSpace(*saEnv),
+		AccessTokenEnv:        strings.TrimSpace(*tokEnv),
+		Username:              strings.TrimSpace(*username),
+		Password:              strings.TrimSpace(*password),
+		PasswordEnv:           strings.TrimSpace(*passwordEnv),
+		Remote:                strings.TrimSpace(*remote),
+		RcloneBin:             strings.TrimSpace(*rcloneBin),
+		Command:               strings.TrimSpace(*command),
+		Args:                  cmdArgs,
+		Encrypted:             encrypted,
+		PassphraseEnv:         strings.TrimSpace(*passEnv),
+		PassphraseFile:        strings.TrimSpace(*passFile),
 	}
 	if *pathStyle {
 		v := true
@@ -433,9 +452,16 @@ func runBackupTargetList(args []string) error {
 	fmt.Printf("%-16s %-8s %-8s %-10s %s\n", "NAME", "TYPE", "PRESET", "ENCRYPTED", "LOCATION")
 	for _, t := range redacted {
 		loc := t.Path
-		if t.Type == "s3" {
+		switch t.Type {
+		case "s3":
 			loc = fmt.Sprintf("s3://%s/%s (%s)", t.Bucket, t.Prefix, t.Endpoint)
-		} else if t.Type == "exec" {
+		case "gcs":
+			loc = fmt.Sprintf("gs://%s/%s", t.Bucket, t.Prefix)
+		case "webdav":
+			loc = fmt.Sprintf("%s/%s", strings.TrimRight(t.Endpoint, "/"), t.Prefix)
+		case "rclone":
+			loc = t.Remote
+		case "exec":
 			loc = t.Command
 		}
 		fmt.Printf("%-16s %-8s %-8s %-10v %s\n", t.Name, t.Type, t.Preset, t.Encrypted, loc)
@@ -728,6 +754,112 @@ func runBackupPrune(ctx context.Context, args []string) error {
 	fmt.Printf("%s %d snapshots (kept %d), %d orphan chunks (%s reclaimed)\n",
 		prefix, len(report.DeletedSnapshots), len(report.KeptSnapshots), report.DeletedChunks, formatBytes(report.ReclaimedBytes))
 	return nil
+}
+
+func runBackupSchedule(args []string) error {
+	sub := "show"
+	rest := args
+	if len(args) > 0 && !strings.HasPrefix(args[0], "-") {
+		sub = args[0]
+		rest = args[1:]
+	}
+	switch sub {
+	case "show", "get", "status":
+		fs := flag.NewFlagSet("backup schedule show", flag.ContinueOnError)
+		dataDir := fs.String("data-dir", defaultBackupDataDir(), "Axon data directory")
+		jsonOut := fs.Bool("json", false, "output JSON")
+		if err := parseInterleavedFlags(fs, rest); err != nil {
+			return err
+		}
+		svc := backup.NewService(*dataDir)
+		sched := svc.GetSchedule()
+		if *jsonOut {
+			return printJSON(sched)
+		}
+		fmt.Printf("Scheduled Backup: enabled=%v, cadence=%s (%02d:%02d), auto_prune=%v (keep last=%d daily=%d weekly=%d)\n",
+			sched.Enabled, sched.Cadence, sched.Hour, sched.Minute, sched.AutoPrune, sched.KeepLast, sched.KeepDaily, sched.KeepWeekly)
+		if next := sched.NextRunAfter(time.Now()); next != nil {
+			fmt.Printf("Next Run (local): %s\n", next.Local().Format("2006-01-02 15:04:05"))
+		}
+		return nil
+
+	case "set":
+		fs := flag.NewFlagSet("backup schedule set", flag.ContinueOnError)
+		dataDir := fs.String("data-dir", defaultBackupDataDir(), "Axon data directory")
+		enable := fs.Bool("enable", false, "enable scheduled automatic backups")
+		disable := fs.Bool("disable", false, "disable scheduled automatic backups")
+		cadence := fs.String("cadence", "", "hourly | every_6h | every_12h | daily | weekly")
+		hour := fs.Int("hour", -1, "hour of day 0..23 (for daily/weekly)")
+		minute := fs.Int("minute", -1, "minute 0..59")
+		weekday := fs.Int("weekday", -1, "weekday 0=Sun..6=Sat (for weekly)")
+		targetsCSV := fs.String("targets", "", "comma-separated target names (empty = all targets)")
+		autoPrune := fs.String("auto-prune", "", "true | false")
+		keepLast := fs.Int("keep-last", -1, "retention keep-last")
+		keepDaily := fs.Int("keep-daily", -1, "retention keep-daily")
+		keepWeekly := fs.Int("keep-weekly", -1, "retention keep-weekly")
+		if err := parseInterleavedFlags(fs, rest); err != nil {
+			return err
+		}
+		svc := backup.NewService(*dataDir)
+		p := svc.GetSchedule()
+		if *enable {
+			p.Enabled = true
+		}
+		if *disable {
+			p.Enabled = false
+		}
+		if strings.TrimSpace(*cadence) != "" {
+			p.Cadence = *cadence
+		}
+		if *hour >= 0 {
+			p.Hour = *hour
+		}
+		if *minute >= 0 {
+			p.Minute = *minute
+		}
+		if *weekday >= 0 {
+			p.Weekday = *weekday
+		}
+		targetsSet := false
+		fs.Visit(func(f *flag.Flag) {
+			if f.Name == "targets" {
+				targetsSet = true
+			}
+		})
+		if targetsSet {
+			var list []string
+			for _, part := range strings.Split(*targetsCSV, ",") {
+				if t := strings.TrimSpace(part); t != "" {
+					list = append(list, t)
+				}
+			}
+			p.Targets = list
+		}
+		if strings.EqualFold(*autoPrune, "true") {
+			p.AutoPrune = true
+		} else if strings.EqualFold(*autoPrune, "false") {
+			p.AutoPrune = false
+		}
+		if *keepLast >= 0 {
+			p.KeepLast = *keepLast
+		}
+		if *keepDaily >= 0 {
+			p.KeepDaily = *keepDaily
+		}
+		if *keepWeekly >= 0 {
+			p.KeepWeekly = *keepWeekly
+		}
+		saved, err := svc.SaveSchedule(p)
+		if err != nil {
+			return err
+		}
+		fmt.Printf("Saved backup schedule: enabled=%v cadence=%s (%02d:%02d) auto_prune=%v\n",
+			saved.Enabled, saved.Cadence, saved.Hour, saved.Minute, saved.AutoPrune)
+		return nil
+
+	default:
+		return fmt.Errorf("unknown schedule subcommand %q (expected: show | set)", sub)
+	}
 }
 
 func printRestoreSummary(r *backup.RestoreReport) {

@@ -65,7 +65,22 @@ type TargetConfig struct {
 	SecretKey    string `json:"secret_key,omitempty"`
 	SecretKeyEnv string `json:"secret_key_env,omitempty"`
 
-	// Exec/plugin driver options (generic adapter for rclone or any custom storage backend).
+	// Native Google Cloud Storage (type="gcs") options.
+	ServiceAccountFile    string `json:"service_account_file,omitempty"`
+	ServiceAccountJSON    string `json:"service_account_json,omitempty"`
+	ServiceAccountJSONEnv string `json:"service_account_json_env,omitempty"`
+	AccessTokenEnv        string `json:"access_token_env,omitempty"`
+
+	// WebDAV (type="webdav") options (Synology/NAS/Nextcloud/Alist).
+	Username    string `json:"username,omitempty"`
+	Password    string `json:"password,omitempty"`
+	PasswordEnv string `json:"password_env,omitempty"`
+
+	// First-class rclone (type="rclone") options (Google Drive, OneDrive, Dropbox, SFTP, B2, etc.).
+	Remote    string `json:"remote,omitempty"`
+	RcloneBin string `json:"rclone_bin,omitempty"`
+
+	// Exec/plugin driver options (generic adapter for arbitrary custom storage backends).
 	Command string            `json:"command,omitempty"`
 	Args    []string          `json:"args,omitempty"`
 	Env     map[string]string `json:"env,omitempty"`
@@ -130,6 +145,45 @@ func (t TargetConfig) ResolvePassphrase(override string) (string, error) {
 	return "", nil
 }
 
+// EffectivePassword resolves the WebDAV password from direct value or environment variable.
+func (t TargetConfig) EffectivePassword() string {
+	if s := strings.TrimSpace(t.Password); s != "" {
+		return s
+	}
+	if env := strings.TrimSpace(t.PasswordEnv); env != "" {
+		return os.Getenv(env)
+	}
+	return ""
+}
+
+// EffectiveServiceAccountJSON resolves raw GCS service account JSON bytes from inline config,
+// env var, file path, or GOOGLE_APPLICATION_CREDENTIALS.
+func (t TargetConfig) EffectiveServiceAccountJSON() ([]byte, error) {
+	if s := strings.TrimSpace(t.ServiceAccountJSON); s != "" {
+		return []byte(s), nil
+	}
+	if env := strings.TrimSpace(t.ServiceAccountJSONEnv); env != "" {
+		if v := strings.TrimSpace(os.Getenv(env)); v != "" {
+			return []byte(v), nil
+		}
+	}
+	if fp := strings.TrimSpace(t.ServiceAccountFile); fp != "" {
+		raw, err := os.ReadFile(expandHomePath(fp))
+		if err != nil {
+			return nil, fmt.Errorf("read gcs service account file %q: %w", fp, err)
+		}
+		return raw, nil
+	}
+	if gac := strings.TrimSpace(os.Getenv("GOOGLE_APPLICATION_CREDENTIALS")); gac != "" {
+		raw, err := os.ReadFile(expandHomePath(gac))
+		if err != nil {
+			return nil, fmt.Errorf("read GOOGLE_APPLICATION_CREDENTIALS %q: %w", gac, err)
+		}
+		return raw, nil
+	}
+	return nil, nil
+}
+
 // RedactedCopy returns a display-safe copy with raw secrets masked.
 func (t TargetConfig) RedactedCopy() TargetConfig {
 	cp := t
@@ -139,6 +193,12 @@ func (t TargetConfig) RedactedCopy() TargetConfig {
 	if cp.SecretKey != "" {
 		cp.SecretKey = "********"
 	}
+	if cp.Password != "" {
+		cp.Password = "********"
+	}
+	if cp.ServiceAccountJSON != "" {
+		cp.ServiceAccountJSON = "********"
+	}
 	if len(t.Env) > 0 {
 		cp.Env = make(map[string]string, len(t.Env))
 		for k, v := range t.Env {
@@ -147,6 +207,17 @@ func (t TargetConfig) RedactedCopy() TargetConfig {
 				cp.Env[k] = "********"
 			} else {
 				cp.Env[k] = v
+			}
+		}
+	}
+	if len(t.Options) > 0 {
+		cp.Options = make(map[string]string, len(t.Options))
+		for k, v := range t.Options {
+			up := strings.ToUpper(k)
+			if strings.Contains(up, "KEY") || strings.Contains(up, "SECRET") || strings.Contains(up, "TOKEN") || strings.Contains(up, "PASS") {
+				cp.Options[k] = "********"
+			} else {
+				cp.Options[k] = v
 			}
 		}
 	}

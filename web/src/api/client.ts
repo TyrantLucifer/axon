@@ -1,5 +1,13 @@
 import type {
   AuthMeResponse,
+  BackupActiveJob,
+  BackupOverviewResponse,
+  BackupPruneReport,
+  BackupSchedulePolicy,
+  BackupSnapshotSummary,
+  BackupStagedExportInfo,
+  BackupTargetConfig,
+  BackupVerifyReport,
   BatchClassifyStatus,
   CloudSyncResult,
   ForkSessionRequest,
@@ -464,4 +472,141 @@ export async function restoreProviderTarget(
     `/api/v1/providers/targets/${encodeURIComponent(target)}/restore`,
     { method: "POST" }
   );
+}
+
+// --- Backup & Host Migration API ---
+
+export async function getBackupOverview(): Promise<BackupOverviewResponse> {
+  return apiFetch<BackupOverviewResponse>("/api/v1/backup/overview");
+}
+
+export async function saveBackupTarget(
+  target: BackupTargetConfig,
+  overwrite: boolean
+): Promise<{ target: BackupTargetConfig; overview: BackupOverviewResponse }> {
+  return apiFetch<{ target: BackupTargetConfig; overview: BackupOverviewResponse }>(
+    "/api/v1/backup/targets",
+    {
+      method: "POST",
+      body: JSON.stringify({ target, overwrite }),
+    }
+  );
+}
+
+export async function deleteBackupTarget(
+  name: string
+): Promise<{ deleted: string; overview: BackupOverviewResponse }> {
+  return apiFetch<{ deleted: string; overview: BackupOverviewResponse }>(
+    `/api/v1/backup/targets/${encodeURIComponent(name)}`,
+    { method: "DELETE" }
+  );
+}
+
+export async function testBackupTarget(
+  name: string
+): Promise<{ ok: boolean; message?: string; error?: string }> {
+  return apiFetch<{ ok: boolean; message?: string; error?: string }>(
+    `/api/v1/backup/targets/${encodeURIComponent(name)}/test`,
+    { method: "POST" }
+  );
+}
+
+export async function testBackupDraftTarget(
+  target: BackupTargetConfig,
+  editingExisting = false
+): Promise<{ ok: boolean; message?: string; error?: string }> {
+  return apiFetch<{ ok: boolean; message?: string; error?: string }>(
+    "/api/v1/backup/targets/test",
+    {
+      method: "POST",
+      body: JSON.stringify({ target, editing_existing: editingExisting }),
+    }
+  );
+}
+
+export async function pushBackupTarget(
+  name: string,
+  opts: {
+    passphrase?: string;
+    async?: boolean;
+    exclude_imported?: boolean;
+    exclude_secrets?: boolean;
+  } = {}
+): Promise<{ job?: BackupActiveJob; report?: unknown }> {
+  return apiFetch<{ job?: BackupActiveJob; report?: unknown }>(
+    `/api/v1/backup/targets/${encodeURIComponent(name)}/push`,
+    {
+      method: "POST",
+      body: JSON.stringify(opts),
+    }
+  );
+}
+
+export async function listBackupSnapshots(
+  name: string,
+  passphrase?: string
+): Promise<{ snapshots: BackupSnapshotSummary[] }> {
+  return apiFetch<{ snapshots: BackupSnapshotSummary[] }>(
+    `/api/v1/backup/targets/${encodeURIComponent(name)}/snapshots`,
+    {
+      method: "POST",
+      body: JSON.stringify({ passphrase: passphrase || "" }),
+    }
+  );
+}
+
+export async function verifyBackupTarget(
+  name: string,
+  opts: { passphrase?: string; read_data?: boolean } = {}
+): Promise<{ report: BackupVerifyReport }> {
+  return apiFetch<{ report: BackupVerifyReport }>(
+    `/api/v1/backup/targets/${encodeURIComponent(name)}/verify`,
+    {
+      method: "POST",
+      body: JSON.stringify(opts),
+    }
+  );
+}
+
+export async function pruneBackupTarget(
+  name: string,
+  opts: {
+    passphrase?: string;
+    keep_last: number;
+    keep_daily: number;
+    keep_weekly: number;
+    dry_run?: boolean;
+  }
+): Promise<{ report: BackupPruneReport }> {
+  return apiFetch<{ report: BackupPruneReport }>(
+    `/api/v1/backup/targets/${encodeURIComponent(name)}/prune`,
+    {
+      method: "POST",
+      body: JSON.stringify(opts),
+    }
+  );
+}
+
+export async function saveBackupSchedule(
+  policy: BackupSchedulePolicy
+): Promise<{ schedule: BackupSchedulePolicy; overview: BackupOverviewResponse }> {
+  return apiFetch<{ schedule: BackupSchedulePolicy; overview: BackupOverviewResponse }>(
+    "/api/v1/backup/schedule",
+    {
+      method: "PUT",
+      body: JSON.stringify(policy),
+    }
+  );
+}
+
+export async function createBackupExport(opts: {
+  encrypt: boolean;
+  passphrase?: string;
+  exclude_imported?: boolean;
+  exclude_secrets?: boolean;
+}): Promise<BackupStagedExportInfo> {
+  return apiFetch<BackupStagedExportInfo>("/api/v1/backup/export", {
+    method: "POST",
+    body: JSON.stringify(opts),
+  });
 }

@@ -7,7 +7,11 @@ Axon provides a decoupled, three-layer backup and full primary migration system 
 3. **Pluggable `BlobStore` SPI** — Minimal 5-operation storage interface (`Put / Get / Stat / List / Delete`) supporting:
    - `local` (local disk / NAS / NFS / removable drive)
    - `s3` (pure-Go SigV4 client with presets for `qiniu`, `gcs-s3`, `s3`, `oss`, `cos`, `r2`, `tos`, `minio`)
-   - `exec` (generic external command adapter for `rclone` or any custom storage backend)
+   - `gcs` (native Google Cloud Storage JSON API with RS256 Service Account JWT or bearer token)
+   - `webdav` (Synology NAS / Nextcloud / Alist / ownCloud)
+   - `rclone` (first-class `rclone` remote wrapper for Google Drive, OneDrive, Dropbox, SFTP, B2, etc.)
+   - `exec` (generic external command adapter for any custom storage backend)
+4. **Web UI & Automated Scheduling** — Manage targets, test connectivity, inspect snapshots, verify/prune chunks, export downloadable migration bundles, and configure scheduled incremental backups directly in **Settings → 备份与迁移** (or via `axon backup schedule`).
 
 ---
 
@@ -67,6 +71,35 @@ axon backup target add gcs --type s3 --preset gcs-s3 \
 
 axon backup target test gcs
 axon backup push --target gcs
+```
+
+### Google Cloud Storage (Native Service Account JSON)
+```bash
+export AXON_BACKUP_PASSPHRASE='your-strong-passphrase'
+
+axon backup target add gcs-native --type gcs \
+  --bucket my-axon-gcs-bucket --prefix primary \
+  --service-account-file ~/.config/gcloud/axon-sa.json \
+  --passphrase-env AXON_BACKUP_PASSPHRASE
+
+axon backup target test gcs-native
+axon backup push --target gcs-native
+```
+
+### WebDAV (Synology NAS / Nextcloud / Alist) & rclone
+```bash
+axon backup target add nas --type webdav \
+  --endpoint https://nas.example.com:5006/axon --prefix primary \
+  --username myuser --password-env WEBDAV_PASS --passphrase-env AXON_BACKUP_PASSPHRASE
+
+axon backup target add gdrive --type rclone \
+  --remote gdrive:axon-backups --prefix primary --passphrase-env AXON_BACKUP_PASSPHRASE
+```
+
+### Scheduled Automatic Incremental Backups
+```bash
+axon backup schedule set --enable --cadence daily --hour 4 --minute 0 --auto-prune true --keep-last 10 --keep-daily 7 --keep-weekly 4
+axon backup schedule show
 ```
 
 ### Restore, Verify & Prune

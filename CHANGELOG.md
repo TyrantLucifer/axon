@@ -2,6 +2,13 @@
 
 All notable changes to **Axon** are documented in this file.
 
+## [v0.1.16] - 2027-01-01
+
+- Deliver Backup & Host Migration Phase 2 (Web UI control plane, native cloud/NAS drivers, automated scheduling, and security hardening):
+  - **Web UI (`Settings → 备份与迁移` / `BackupPanel.tsx`)**: Live primary data asset breakdown (`axon.db`, `vault/`, `sessions/`, `imported/`), one-click browser-downloadable offline migration bundle export with `--remap-path` helper command generator, pluggable storage target manager with quick-pick provider templates & pre-save connectivity testing, snapshot browser with Unicode passphrase support, integrity verification, retention dry-run/prune GC, automated schedule editor, and incremental run history.
+  - **New pluggable `BlobStore` drivers (`internal/backup`)**: Native Google Cloud Storage JSON API (`gcs` with pure-Go RS256 Service Account JWT OAuth2 token caching), `webdav` (Synology NAS / Nextcloud / Alist), and first-class `rclone` driver (`gdrive` / `onedrive` / `sftp` / `b2` etc.), alongside `local`, `s3`, and `exec`.
+  - **Automated Backup Service & REST API (`backup.Service`, `/api/v1/backup/*`, `axon backup schedule`)**: Timezone-safe periodic incremental backup & auto-prune scheduler with single-flight locking, server-owned `LastRunAt` protection, Owner/Admin RBAC enforcement on all backup endpoints, and destination-checked secret inheritance.
+
 ## [v0.1.15] - 2026-12-31
 
 - Add decoupled full primary host migration & incremental cloud/local backup system (`internal/backup`, `axon backup`, `docs/backup.md`):
