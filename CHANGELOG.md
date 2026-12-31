@@ -2,6 +2,13 @@
 
 All notable changes to **Axon** are documented in this file.
 
+## [v0.1.15] - 2026-12-31
+
+- Add decoupled full primary host migration & incremental cloud/local backup system (`internal/backup`, `axon backup`, `docs/backup.md`):
+  - **Three-layer decoupled architecture (A3-verified)**: Separates asset collection/restoration, snapshot/incremental CAS + client-side encryption, and a minimal 5-operation pluggable `BlobStore` SPI (`Put / Get / Stat / List / Delete`) with zero new third-party dependencies.
+  - **Full primary migration (`axon backup export` / `import`)**: Online SQLite `VACUUM INTO` hot snapshots, full state including `imported/` (preserving byte sizes & mtimes for zero-resync NodeMesh continuity), `sessions/`, `vault/`, configs, and secrets while excluding ephemeral host artifacts (`worktrees/`, `upgrades/`, `router/scratch/`, locks, logs); supports streaming `AES-256-GCM` (`PBKDF2-HMAC-SHA256`) encryption, `--remap-path old=new`, `--keep-local-network-config`, `--dry-run`, running-daemon guards (`axond.lock` advisory flock + PID/socket + `/healthz` probe), and automatic `.pre-restore-<ts>` rollback.
+  - **Incremental CAS snapshots (`axon backup target|push|snapshots|restore|verify|prune`)**: Content-addressed chunk deduplication with local stat-cache acceleration, strict encryption anti-downgrade enforcement, cooperative `push`/`prune` repository locking, and built-in drivers for `local`, pure-Go SigV4 `s3` (presets for Qiniu Kodo, Google Cloud Storage S3 Interop, AWS S3, Aliyun OSS, Tencent COS, Cloudflare R2, Volcengine TOS, MinIO), and generic `exec` external storage adapters.
+
 ## [v0.1.14] - 2026-12-28
 
 - Harden cross-engine subagent keepalive, silence heartbeat denoising, and `agy` tailer reliability:

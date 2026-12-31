@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/TyrantLucifer/axon/internal/auth"
+	"github.com/TyrantLucifer/axon/internal/backup"
 	"github.com/TyrantLucifer/axon/internal/config"
 	"github.com/TyrantLucifer/axon/internal/core"
 	"github.com/TyrantLucifer/axon/internal/engine"
@@ -117,6 +118,11 @@ func main() {
 	}
 
 	dataDir := expandHome(cfg.Daemon.DataDir)
+	if lockHandle, lErr := backup.AcquireDaemonLock(dataDir); lErr != nil {
+		log.Printf("warning: data dir advisory lock not acquired: %v", lErr)
+	} else {
+		defer lockHandle.Close()
+	}
 	st, err := store.Open(filepath.Join(dataDir, "axon.db"))
 	if err != nil {
 		log.Fatalf("open sqlite store: %v", err)

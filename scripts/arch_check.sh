@@ -154,6 +154,9 @@ check_forbid "./internal/agentlog/..." \
 check_forbid "./internal/providers/..." \
   "^${MOD_RE}/internal/(feishu|feishubridge|engine|surface|store|worker)(/|$)" \
   "A3:Vendor-Neutral-Core-Capabilities"
+check_forbid "./internal/backup/..." \
+  "^${MOD_RE}/internal/(feishu|feishubridge|engine|surface|store|worker)(/|$)" \
+  "A3:Vendor-Neutral-Core-Capabilities"
 
 # A4 (Worker Isolation): internal/worker/... must NOT depend transitively on engine, store, surface, or ingestor;
 # and internal/ingestor/... must NOT depend transitively on worker, engine, store, or surface.

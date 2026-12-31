@@ -67,6 +67,8 @@ func main() {
 		runWorld(args[1:])
 	case "upgrade", "update":
 		runUpgrade(args[1:])
+	case "backup":
+		runBackup(args[1:])
 	case "system":
 		runSystem(args[1:])
 	default:
@@ -502,5 +504,7 @@ Commands:
   axon world [overview|cases|case|link|merge|resolve|ask]
                                         Canonical World Model case graph & cross-session control plane
   axon upgrade [--binary P]             Upgrade local axon CLI (alias: update) and restart node daemon smoothly
+  axon backup [export|import|target|push|snapshots|restore|verify|prune]
+                                        Full primary migration & decoupled incremental cloud/local backups
   axon system [upgrade|status]          Manage cloud axond zero-loss self-upgrade & drain lifecycle`)
 }
