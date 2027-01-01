@@ -2,11 +2,16 @@ import type {
   AuthMeResponse,
   BackupActiveJob,
   BackupOverviewResponse,
+  BackupPathRemap,
   BackupPruneReport,
+  BackupRestoreCutoverResponse,
+  BackupRestoreCutoverStatus,
+  BackupRestoreReport,
   BackupSchedulePolicy,
   BackupSnapshotSummary,
   BackupStagedExportInfo,
   BackupTargetConfig,
+  BackupUploadedImportInfo,
   BackupVerifyReport,
   BatchClassifyStatus,
   CloudSyncResult,
@@ -609,4 +614,87 @@ export async function createBackupExport(opts: {
     method: "POST",
     body: JSON.stringify(opts),
   });
+}
+
+export async function uploadBackupImportArchive(
+  file: File
+): Promise<BackupUploadedImportInfo> {
+  const form = new FormData();
+  form.append("file", file, file.name);
+  return apiFetch<BackupUploadedImportInfo>("/api/v1/backup/import/upload", {
+    method: "POST",
+    body: form,
+  });
+}
+
+export async function previewBackupImport(req: {
+  upload_id?: string;
+  server_path?: string;
+  passphrase?: string;
+  path_remaps?: BackupPathRemap[];
+  keep_local_network_config?: boolean;
+  clear_stale_worktrees?: boolean;
+}): Promise<{ report: BackupRestoreReport }> {
+  return apiFetch<{ report: BackupRestoreReport }>("/api/v1/backup/import/preview", {
+    method: "POST",
+    body: JSON.stringify(req),
+  });
+}
+
+export async function applyBackupImport(req: {
+  upload_id?: string;
+  server_path?: string;
+  passphrase?: string;
+  path_remaps?: BackupPathRemap[];
+  keep_local_network_config?: boolean;
+  clear_stale_worktrees?: boolean;
+}): Promise<BackupRestoreCutoverResponse> {
+  return apiFetch<BackupRestoreCutoverResponse>("/api/v1/backup/import/apply", {
+    method: "POST",
+    body: JSON.stringify(req),
+  });
+}
+
+export async function previewBackupSnapshotRestore(
+  targetName: string,
+  req: {
+    snapshot_id: string;
+    passphrase?: string;
+    path_remaps?: BackupPathRemap[];
+    keep_local_network_config?: boolean;
+    clear_stale_worktrees?: boolean;
+  }
+): Promise<{ report: BackupRestoreReport }> {
+  return apiFetch<{ report: BackupRestoreReport }>(
+    `/api/v1/backup/targets/${encodeURIComponent(targetName)}/restore/preview`,
+    {
+      method: "POST",
+      body: JSON.stringify(req),
+    }
+  );
+}
+
+export async function applyBackupSnapshotRestore(
+  targetName: string,
+  req: {
+    snapshot_id: string;
+    passphrase?: string;
+    path_remaps?: BackupPathRemap[];
+    keep_local_network_config?: boolean;
+    clear_stale_worktrees?: boolean;
+  }
+): Promise<BackupRestoreCutoverResponse> {
+  return apiFetch<BackupRestoreCutoverResponse>(
+    `/api/v1/backup/targets/${encodeURIComponent(targetName)}/restore/apply`,
+    {
+      method: "POST",
+      body: JSON.stringify(req),
+    }
+  );
+}
+
+export async function getBackupRestoreStatus(): Promise<{
+  status: BackupRestoreCutoverStatus | null;
+}> {
+  return apiFetch<{ status: BackupRestoreCutoverStatus | null }>("/api/v1/backup/restore/status");
 }

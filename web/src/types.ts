@@ -2028,3 +2028,46 @@ export interface BackupStagedExportInfo {
   expires_at: string;
   report: BackupExportReport;
 }
+
+export interface BackupUploadedImportInfo {
+  id: string;
+  filename: string;
+  size: number;
+  expires_at: string;
+}
+
+export interface BackupPathRemap {
+  old_prefix: string;
+  new_prefix: string;
+}
+
+export interface BackupRestoreReport {
+  target_data_dir: string;
+  previous_backup_dir?: string;
+  source_hostname?: string;
+  files_restored: number;
+  symlinks_restored: number;
+  bytes_restored: number;
+  remapped_db_rows?: number;
+  cleared_worktrees?: number;
+  reset_running_sessions?: number;
+  preserved_local_targets?: boolean;
+  dry_run: boolean;
+  warnings?: string[];
+}
+
+export interface BackupRestoreCutoverResponse {
+  restore_id: string;
+  status: string;
+  message: string;
+  report: BackupRestoreReport;
+}
+
+export interface BackupRestoreCutoverStatus {
+  restore_id: string;
+  phase: "restarting" | "succeeded" | "rolled_back" | "failed" | string;
+  message: string;
+  previous_backup_dir?: string;
+  error?: string;
+  updated_at: string;
+}

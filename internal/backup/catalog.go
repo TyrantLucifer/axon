@@ -327,7 +327,7 @@ func snapshotSQLiteHot(ctx context.Context, srcPath, dstPath string) (int, error
 func isAlwaysExcluded(rel string, isDir bool) bool {
 	if isDir {
 		switch rel {
-		case "worktrees", "upgrades", "router/scratch", ".backup-exports":
+		case "worktrees", "upgrades", "router/scratch", ".backup-exports", ".backup-imports":
 			return true
 		}
 		base := path.Base(rel)
@@ -348,7 +348,8 @@ func isAlwaysExcluded(rel string, isDir bool) bool {
 	if strings.HasPrefix(rel, "worktrees/") ||
 		strings.HasPrefix(rel, "upgrades/") ||
 		strings.HasPrefix(rel, "router/scratch/") ||
-		strings.HasPrefix(rel, ".backup-exports/") {
+		strings.HasPrefix(rel, ".backup-exports/") ||
+		strings.HasPrefix(rel, ".backup-imports/") {
 		return true
 	}
 	// Exclude top-level lock files and transient temp files.
@@ -824,21 +825,15 @@ func probeHealthzForDataDir(listenAddr, canonTarget string) error {
 	return nil
 }
 
-// finalizeStagedRestore applies post-restore transforms (path remapping, stale worktree cleanup,
-// network config preservation, local backup_targets.json preservation, stale running-session reset)
-// and atomically swaps stagingDir into targetDataDir with automatic rollback on error.
-func finalizeStagedRestore(ctx context.Context, stagingDir, sourceDataDir string, opts RestoreOptions, report *RestoreReport) error {
+// prepareStagedRestore applies post-restore transforms inside stagingDir BEFORE swapping
+// (path remapping, stale worktree cleanup, network config preservation, local backup_targets.json
+// preservation, stale running-session reset). Safe to run while axond is still serving.
+func prepareStagedRestore(ctx context.Context, stagingDir, sourceDataDir string, opts RestoreOptions, report *RestoreReport) (string, error) {
 	targetDir, err := filepath.Abs(expandHomePath(opts.TargetDataDir))
 	if err != nil {
-		return fmt.Errorf("resolve target data dir: %w", err)
+		return "", fmt.Errorf("resolve target data dir: %w", err)
 	}
 	report.TargetDataDir = targetDir
-
-	if !opts.Force {
-		if err := CheckDaemonNotRunning(targetDir); err != nil {
-			return err
-		}
-	}
 
 	// Preserve existing target's backup_targets.json if the restored snapshot lacks one,
 	// or merge any newly added local target names so `target add -> restore` never loses credentials.
@@ -865,22 +860,31 @@ func finalizeStagedRestore(ctx context.Context, stagingDir, sourceDataDir string
 	if _, err := os.Stat(stagedDB); err == nil {
 		remapped, clearedWT, resetRunning, err := transformRestoredSQLite(ctx, stagedDB, sourceDataDir, opts.PathRemaps, opts.ClearStaleWorktrees)
 		if err != nil {
-			return fmt.Errorf("post-restore sqlite transform: %w", err)
+			return "", fmt.Errorf("post-restore sqlite transform: %w", err)
 		}
 		report.RemappedDBRows = remapped
 		report.ClearedWorktrees = clearedWT
 		report.ResetRunningSessions = resetRunning
 	}
+	return targetDir, nil
+}
 
-	// Atomic swap: targetDir -> targetDir.pre-restore-<ts>, then stagingDir -> targetDir.
+// swapStagedRestore atomically moves targetDir -> targetDir.pre-restore-<ts> and stagingDir -> targetDir,
+// rolling back automatically if the activation rename fails.
+func swapStagedRestore(stagingDir, targetDir string, force bool) (string, error) {
+	if !force {
+		if err := CheckDaemonNotRunning(targetDir); err != nil {
+			return "", err
+		}
+	}
 	if err := os.MkdirAll(filepath.Dir(targetDir), 0o755); err != nil {
-		return fmt.Errorf("create target parent dir: %w", err)
+		return "", fmt.Errorf("create target parent dir: %w", err)
 	}
 	var preRestoreDir string
 	if _, statErr := os.Stat(targetDir); statErr == nil {
 		preRestoreDir = fmt.Sprintf("%s.pre-restore-%s", targetDir, time.Now().UTC().Format("20060102-150405"))
 		if err := os.Rename(targetDir, preRestoreDir); err != nil {
-			return fmt.Errorf("move existing data dir to %q: %w", preRestoreDir, err)
+			return "", fmt.Errorf("move existing data dir to %q: %w", preRestoreDir, err)
 		}
 	}
 	if err := os.Rename(stagingDir, targetDir); err != nil {
@@ -888,7 +892,20 @@ func finalizeStagedRestore(ctx context.Context, stagingDir, sourceDataDir string
 		if preRestoreDir != "" {
 			_ = os.Rename(preRestoreDir, targetDir)
 		}
-		return fmt.Errorf("activate restored data dir %q: %w", targetDir, err)
+		return "", fmt.Errorf("activate restored data dir %q: %w", targetDir, err)
+	}
+	return preRestoreDir, nil
+}
+
+// finalizeStagedRestore applies post-restore transforms and atomically swaps stagingDir into targetDataDir.
+func finalizeStagedRestore(ctx context.Context, stagingDir, sourceDataDir string, opts RestoreOptions, report *RestoreReport) error {
+	targetDir, err := prepareStagedRestore(ctx, stagingDir, sourceDataDir, opts, report)
+	if err != nil {
+		return err
+	}
+	preRestoreDir, err := swapStagedRestore(stagingDir, targetDir, opts.Force)
+	if err != nil {
+		return err
 	}
 	report.PreviousBackupDir = preRestoreDir
 	return nil

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"log"
 	"os"
 	"path/filepath"
 	"sort"
@@ -105,6 +106,8 @@ func execBackupCommand(ctx context.Context, args []string) error {
 		return runBackupPrune(ctx, args[1:])
 	case "schedule":
 		return runBackupSchedule(args[1:])
+	case "_apply-restore":
+		return runBackupApplyRestore(ctx, args[1:])
 	default:
 		printBackupUsage()
 		return fmt.Errorf("unknown backup subcommand %q", args[0])
@@ -860,6 +863,26 @@ func runBackupSchedule(args []string) error {
 	default:
 		return fmt.Errorf("unknown schedule subcommand %q (expected: show | set)", sub)
 	}
+}
+
+func runBackupApplyRestore(ctx context.Context, args []string) error {
+	fs := flag.NewFlagSet("backup _apply-restore", flag.ContinueOnError)
+	specPath := fs.String("spec", "", "path to restore cutover spec JSON")
+	if err := parseInterleavedFlags(fs, args); err != nil {
+		return err
+	}
+	if strings.TrimSpace(*specPath) == "" {
+		return errors.New("--spec is required")
+	}
+	defer func() {
+		_ = os.Remove(*specPath)
+	}()
+	spec, err := backup.ReadRestoreCutoverSpec(*specPath)
+	if err != nil {
+		return err
+	}
+	logger := log.New(os.Stderr, "[axon-restore] ", log.LstdFlags)
+	return backup.ApplyStagedRestoreCutover(ctx, spec, logger)
 }
 
 func printRestoreSummary(r *backup.RestoreReport) {

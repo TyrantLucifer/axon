@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/url"
 	"os"
@@ -162,6 +163,40 @@ func (s *Server) handleBackupTargetSubroutes(w http.ResponseWriter, r *http.Requ
 		}
 		ov, _ := s.backup.Overview(r.Context())
 		writeJSON(w, http.StatusOK, map[string]any{"deleted": name, "overview": ov})
+		return
+	}
+
+	if len(parts) == 3 && parts[1] == "restore" {
+		if r.Method != http.MethodPost {
+			writeErr(w, http.StatusMethodNotAllowed, "method not allowed")
+			return
+		}
+		var req backup.WebSnapshotRestoreRequest
+		if err := decodeOptionalJSON(r.Body, &req); err != nil {
+			writeErr(w, http.StatusBadRequest, "invalid JSON body")
+			return
+		}
+		if req.Passphrase == "" {
+			req.Passphrase = r.Header.Get("X-Axon-Backup-Passphrase")
+		}
+		switch parts[2] {
+		case "preview":
+			rep, err := s.backup.PreviewSnapshotRestore(r.Context(), name, req)
+			if err != nil {
+				writeErr(w, backupErrStatus(err), err.Error())
+				return
+			}
+			writeJSON(w, http.StatusOK, map[string]any{"report": rep})
+		case "apply":
+			res, err := s.backup.ApplySnapshotRestore(r.Context(), name, req)
+			if err != nil {
+				writeErr(w, backupErrStatus(err), err.Error())
+				return
+			}
+			writeJSON(w, http.StatusAccepted, res)
+		default:
+			writeErr(w, http.StatusNotFound, "unknown backup restore action")
+		}
 		return
 	}
 
@@ -447,6 +482,137 @@ func (s *Server) handleBackupExportSubroutes(w http.ResponseWriter, r *http.Requ
 	w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=%q", filename))
 	w.Header().Set("Cache-Control", "no-store")
 	http.ServeContent(w, r, filename, stat.ModTime(), f)
+}
+
+func (s *Server) handleBackupImportUpload(w http.ResponseWriter, r *http.Request) {
+	if !requireBackupAdmin(w, r) {
+		return
+	}
+	if s.backup == nil {
+		writeErr(w, http.StatusServiceUnavailable, "backup service not initialized")
+		return
+	}
+	if r.Method != http.MethodPost {
+		writeErr(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	ct := strings.ToLower(strings.TrimSpace(r.Header.Get("Content-Type")))
+	if strings.HasPrefix(ct, "multipart/form-data") {
+		mr, err := r.MultipartReader()
+		if err != nil {
+			writeErr(w, http.StatusBadRequest, "invalid multipart upload: "+err.Error())
+			return
+		}
+		for {
+			part, err := mr.NextPart()
+			if errors.Is(err, io.EOF) {
+				writeErr(w, http.StatusBadRequest, "missing file field in multipart upload")
+				return
+			}
+			if err != nil {
+				writeErr(w, http.StatusBadRequest, "read multipart upload: "+err.Error())
+				return
+			}
+			if part.FormName() == "file" || part.FileName() != "" {
+				info, saveErr := s.backup.SaveUploadedImport(part.FileName(), part)
+				_ = part.Close()
+				if saveErr != nil {
+					writeErr(w, backupErrStatus(saveErr), saveErr.Error())
+					return
+				}
+				writeJSON(w, http.StatusOK, info)
+				return
+			}
+			_ = part.Close()
+		}
+	}
+
+	filename := r.Header.Get("X-Axon-Filename")
+	if filename == "" {
+		filename = "axon-upload.tar.zst"
+	}
+	info, err := s.backup.SaveUploadedImport(filename, r.Body)
+	if err != nil {
+		writeErr(w, backupErrStatus(err), err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, info)
+}
+
+func (s *Server) handleBackupImportPreview(w http.ResponseWriter, r *http.Request) {
+	if !requireBackupAdmin(w, r) {
+		return
+	}
+	if s.backup == nil {
+		writeErr(w, http.StatusServiceUnavailable, "backup service not initialized")
+		return
+	}
+	if r.Method != http.MethodPost {
+		writeErr(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	var req backup.WebImportRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeErr(w, http.StatusBadRequest, "invalid JSON body")
+		return
+	}
+	if req.Passphrase == "" {
+		req.Passphrase = r.Header.Get("X-Axon-Backup-Passphrase")
+	}
+	rep, err := s.backup.PreviewImport(r.Context(), req)
+	if err != nil {
+		writeErr(w, backupErrStatus(err), err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"report": rep})
+}
+
+func (s *Server) handleBackupImportApply(w http.ResponseWriter, r *http.Request) {
+	if !requireBackupAdmin(w, r) {
+		return
+	}
+	if s.backup == nil {
+		writeErr(w, http.StatusServiceUnavailable, "backup service not initialized")
+		return
+	}
+	if r.Method != http.MethodPost {
+		writeErr(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	var req backup.WebImportRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeErr(w, http.StatusBadRequest, "invalid JSON body")
+		return
+	}
+	if req.Passphrase == "" {
+		req.Passphrase = r.Header.Get("X-Axon-Backup-Passphrase")
+	}
+	res, err := s.backup.ApplyImport(r.Context(), req)
+	if err != nil {
+		writeErr(w, backupErrStatus(err), err.Error())
+		return
+	}
+	writeJSON(w, http.StatusAccepted, res)
+}
+
+func (s *Server) handleBackupRestoreStatus(w http.ResponseWriter, r *http.Request) {
+	if !requireBackupAdmin(w, r) {
+		return
+	}
+	if s.backup == nil {
+		writeErr(w, http.StatusServiceUnavailable, "backup service not initialized")
+		return
+	}
+	if r.Method != http.MethodGet {
+		writeErr(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	st, err := s.backup.RestoreStatus()
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"status": st})
 }
 
 func backupErrStatus(err error) int {

@@ -6,14 +6,17 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"io"
 	"io/fs"
 	"log"
 	"os"
+	"os/exec"
 	"path"
 	"path/filepath"
 	"sort"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 )
 
@@ -21,6 +24,7 @@ const (
 	backupPolicyFileName = "backup_policy.json"
 	backupRunsFileName   = "backup_runs.json"
 	backupExportsDirName = ".backup-exports"
+	backupImportsDirName = ".backup-imports"
 	maxStoredRunRecords  = 50
 	stagedExportTTL      = time.Hour
 	diskStatsCacheTTL    = 20 * time.Second
@@ -222,19 +226,58 @@ type StagedExportInfo struct {
 	Report      *ExportReport `json:"report"`
 }
 
+// UploadedImportInfo describes an archive file uploaded via browser and ready for preview/apply.
+type UploadedImportInfo struct {
+	ID        string    `json:"id"`
+	Filename  string    `json:"filename"`
+	Size      int64     `json:"size"`
+	ExpiresAt time.Time `json:"expires_at"`
+}
+
+// WebImportRequest configures archive import preview or live cutover from Web UI.
+type WebImportRequest struct {
+	UploadID               string      `json:"upload_id,omitempty"`
+	ServerPath             string      `json:"server_path,omitempty"`
+	Passphrase             string      `json:"passphrase,omitempty"`
+	PathRemaps             []PathRemap `json:"path_remaps,omitempty"`
+	KeepLocalNetworkConfig *bool       `json:"keep_local_network_config,omitempty"`
+	ClearStaleWorktrees    *bool       `json:"clear_stale_worktrees,omitempty"`
+}
+
+// WebSnapshotRestoreRequest configures cloud/local CAS snapshot preview or live cutover from Web UI.
+type WebSnapshotRestoreRequest struct {
+	SnapshotID             string      `json:"snapshot_id,omitempty"`
+	Passphrase             string      `json:"passphrase,omitempty"`
+	PathRemaps             []PathRemap `json:"path_remaps,omitempty"`
+	KeepLocalNetworkConfig *bool       `json:"keep_local_network_config,omitempty"`
+	ClearStaleWorktrees    *bool       `json:"clear_stale_worktrees,omitempty"`
+}
+
+// RestoreCutoverResponse is returned with HTTP 202 when detached restore cutover has been launched.
+type RestoreCutoverResponse struct {
+	RestoreID string         `json:"restore_id"`
+	Status    string         `json:"status"` // "restarting"
+	Message   string         `json:"message"`
+	Report    *RestoreReport `json:"report"`
+}
+
 // Service coordinates backup targets, scheduled incremental pushes, run history,
 // live data-dir analytics, and downloadable offline migration exports for axond/HTTP API.
 type Service struct {
-	dataDir string
+	dataDir   string
+	healthURL string
+	helperBin string
 
-	mu          sync.Mutex
-	policyMu    sync.Mutex
-	activeJob   *ActiveJob
-	runs        []RunRecord
-	runsLoaded  bool
-	statsCache  *DataDirBreakdown
-	staged      map[string]stagedExportEntry
-	lastSchedAt time.Time
+	mu             sync.Mutex
+	policyMu       sync.Mutex
+	activeJob      *ActiveJob
+	cutoverPending bool
+	runs           []RunRecord
+	runsLoaded     bool
+	statsCache     *DataDirBreakdown
+	staged         map[string]stagedExportEntry
+	uploads        map[string]stagedExportEntry
+	lastSchedAt    time.Time
 }
 
 type stagedExportEntry struct {
@@ -251,9 +294,23 @@ func NewService(dataDir string) *Service {
 		absDir = a
 	}
 	return &Service{
-		dataDir: absDir,
-		staged:  map[string]stagedExportEntry{},
+		dataDir:   absDir,
+		healthURL: "http://127.0.0.1:7788/healthz",
+		staged:    map[string]stagedExportEntry{},
+		uploads:   map[string]stagedExportEntry{},
 	}
+}
+
+// SetHealthURL sets the loopback /healthz endpoint used by detached restore canary verification.
+func (s *Service) SetHealthURL(raw string) {
+	if strings.TrimSpace(raw) != "" {
+		s.healthURL = strings.TrimSpace(raw)
+	}
+}
+
+// SetHelperBinary overrides the `axon` CLI binary used for detached restore cutover (useful in tests).
+func (s *Service) SetHelperBinary(bin string) {
+	s.helperBin = strings.TrimSpace(bin)
 }
 
 // DataDir returns the resolved Axon data directory managed by this service.
@@ -823,24 +880,428 @@ func (s *Service) cleanupExpiredExports(now time.Time) {
 	}
 	s.mu.Unlock()
 
-	// Also clean any leftover export directories on disk from previous daemon runs older than stagedExportTTL.
-	root := filepath.Join(s.dataDir, backupExportsDirName)
-	entries, err := os.ReadDir(root)
-	if err != nil {
-		return
-	}
-	for _, ent := range entries {
-		if !ent.IsDir() {
-			continue
+	s.mu.Lock()
+	for id, e := range s.uploads {
+		if now.After(e.ExpiresAt) {
+			_ = os.RemoveAll(filepath.Dir(e.FilePath))
+			delete(s.uploads, id)
 		}
-		info, err := ent.Info()
+	}
+	s.mu.Unlock()
+
+	for _, dirName := range []string{backupExportsDirName, backupImportsDirName} {
+		root := filepath.Join(s.dataDir, dirName)
+		entries, err := os.ReadDir(root)
 		if err != nil {
 			continue
 		}
-		if now.Sub(info.ModTime()) > stagedExportTTL {
-			_ = os.RemoveAll(filepath.Join(root, ent.Name()))
+		for _, ent := range entries {
+			if !ent.IsDir() {
+				continue
+			}
+			info, err := ent.Info()
+			if err != nil {
+				continue
+			}
+			if now.Sub(info.ModTime()) > stagedExportTTL {
+				_ = os.RemoveAll(filepath.Join(root, ent.Name()))
+			}
 		}
 	}
+}
+
+// SaveUploadedImport streams an uploaded `.tar.zst[.enc]` migration archive into <DataDir>/.backup-imports/
+// with constant memory and returns an upload ID valid for 1 hour.
+func (s *Service) SaveUploadedImport(filename string, r io.Reader) (*UploadedImportInfo, error) {
+	cleanName := filepath.Base(strings.TrimSpace(strings.ReplaceAll(filename, "\\", "/")))
+	if cleanName == "" || cleanName == "." || cleanName == ".." || strings.ContainsRune(cleanName, '\x00') {
+		cleanName = "axon-upload.tar.zst"
+	}
+	now := time.Now().UTC()
+	s.cleanupExpiredExports(now)
+
+	var idBytes [16]byte
+	_, _ = rand.Read(idBytes[:])
+	id := hex.EncodeToString(idBytes[:])
+
+	dir := filepath.Join(s.dataDir, backupImportsDirName, id)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return nil, fmt.Errorf("create import staging dir: %w", err)
+	}
+	dstPath := filepath.Join(dir, cleanName)
+	f, err := os.OpenFile(dstPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
+	if err != nil {
+		_ = os.RemoveAll(dir)
+		return nil, fmt.Errorf("create upload file: %w", err)
+	}
+	n, copyErr := io.Copy(f, r)
+	closeErr := f.Close()
+	if copyErr != nil || closeErr != nil {
+		_ = os.RemoveAll(dir)
+		if copyErr != nil {
+			return nil, fmt.Errorf("save uploaded archive: %w", copyErr)
+		}
+		return nil, closeErr
+	}
+	if n == 0 {
+		_ = os.RemoveAll(dir)
+		return nil, fmt.Errorf("uploaded archive is empty")
+	}
+
+	expiresAt := now.Add(stagedExportTTL)
+	s.mu.Lock()
+	s.uploads[id] = stagedExportEntry{
+		ID:        id,
+		Filename:  cleanName,
+		FilePath:  dstPath,
+		ExpiresAt: expiresAt,
+	}
+	s.mu.Unlock()
+
+	return &UploadedImportInfo{
+		ID:        id,
+		Filename:  cleanName,
+		Size:      n,
+		ExpiresAt: expiresAt,
+	}, nil
+}
+
+func (s *Service) resolveImportSourcePath(req WebImportRequest) (string, error) {
+	if id := strings.TrimSpace(req.UploadID); id != "" {
+		if len(id) != 32 {
+			return "", fmt.Errorf("%w: invalid upload_id", ErrNotFound)
+		}
+		for i := 0; i < len(id); i++ {
+			c := id[i]
+			if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) {
+				return "", fmt.Errorf("%w: invalid upload_id", ErrNotFound)
+			}
+		}
+		s.mu.Lock()
+		entry, ok := s.uploads[id]
+		s.mu.Unlock()
+		if !ok || time.Now().UTC().After(entry.ExpiresAt) {
+			return "", fmt.Errorf("%w: uploaded archive expired or not found", ErrNotFound)
+		}
+		if _, err := os.Stat(entry.FilePath); err != nil {
+			return "", fmt.Errorf("%w: uploaded archive missing", ErrNotFound)
+		}
+		return entry.FilePath, nil
+	}
+	sp := strings.TrimSpace(req.ServerPath)
+	if sp == "" {
+		return "", fmt.Errorf("either upload_id or server_path is required")
+	}
+	absPath, err := filepath.Abs(expandHomePath(sp))
+	if err != nil {
+		return "", fmt.Errorf("invalid server_path: %w", err)
+	}
+	info, err := os.Stat(absPath)
+	if err != nil {
+		return "", fmt.Errorf("stat server_path %q: %w", absPath, err)
+	}
+	if !info.Mode().IsRegular() {
+		return "", fmt.Errorf("server_path %q must be a regular file", absPath)
+	}
+	return absPath, nil
+}
+
+func (s *Service) buildRestoreOptionsFromWeb(passphrase string, remaps []PathRemap, keepNet, clearWT *bool, requireEncrypted, dryRun bool) RestoreOptions {
+	keep := true
+	if keepNet != nil {
+		keep = *keepNet
+	}
+	clearW := true
+	if clearWT != nil {
+		clearW = *clearWT
+	}
+	var cleaned []PathRemap
+	for _, r := range remaps {
+		oldP := strings.TrimRight(strings.TrimSpace(r.OldPrefix), "/")
+		newP := strings.TrimRight(strings.TrimSpace(r.NewPrefix), "/")
+		if oldP != "" && newP != "" {
+			cleaned = append(cleaned, PathRemap{OldPrefix: oldP, NewPrefix: newP})
+		}
+	}
+	sort.Slice(cleaned, func(i, j int) bool {
+		return len(cleaned[i].OldPrefix) > len(cleaned[j].OldPrefix)
+	})
+	return RestoreOptions{
+		TargetDataDir:          s.dataDir,
+		Passphrase:             passphrase,
+		RequireEncrypted:       requireEncrypted,
+		PathRemaps:             cleaned,
+		KeepLocalNetworkConfig: keep,
+		ClearStaleWorktrees:    clearW,
+		DryRun:                 dryRun,
+	}
+}
+
+// PreviewImport performs a read-only dry-run verification of an uploaded or server-local archive.
+func (s *Service) PreviewImport(ctx context.Context, req WebImportRequest) (*RestoreReport, error) {
+	srcPath, err := s.resolveImportSourcePath(req)
+	if err != nil {
+		return nil, err
+	}
+	opts := s.buildRestoreOptionsFromWeb(req.Passphrase, req.PathRemaps, req.KeepLocalNetworkConfig, req.ClearStaleWorktrees, false, true)
+	return ImportArchive(ctx, srcPath, opts)
+}
+
+// RestoreStatus returns the latest detached restore cutover status persisted outside DataDir.
+func (s *Service) RestoreStatus() (*RestoreCutoverStatus, error) {
+	return ReadRestoreCutoverStatus(s.dataDir)
+}
+
+// ApplyImport stages an archive restore while axond stays online, then spawns a detached
+// `axon backup _apply-restore` helper to stop axond, swap directories, and restart with canary rollback.
+func (s *Service) ApplyImport(ctx context.Context, req WebImportRequest) (*RestoreCutoverResponse, error) {
+	srcPath, err := s.resolveImportSourcePath(req)
+	if err != nil {
+		return nil, err
+	}
+	helperBin, daemonBin, err := s.resolveCutoverBinaries()
+	if err != nil {
+		return nil, err
+	}
+	if err := s.checkNoActiveUpgradeOrCutover(); err != nil {
+		return nil, err
+	}
+	jobID, err := s.beginJob("restore", filepath.Base(srcPath), "manual", "正在解包并校验迁移归档，完成后自动切换并重启服务...")
+	if err != nil {
+		return nil, err
+	}
+	cutoverLaunched := false
+	defer func() {
+		if !cutoverLaunched {
+			s.endJob(jobID)
+		}
+	}()
+
+	opts := s.buildRestoreOptionsFromWeb(req.Passphrase, req.PathRemaps, req.KeepLocalNetworkConfig, req.ClearStaleWorktrees, false, false)
+	stagingDir, report, err := StageArchiveForCutover(ctx, srcPath, opts)
+	if err != nil {
+		return nil, err
+	}
+	restoreID, err := s.spawnDetachedRestoreCutover(helperBin, daemonBin, stagingDir)
+	if err != nil {
+		_ = os.RemoveAll(stagingDir)
+		return nil, err
+	}
+	cutoverLaunched = true
+	return &RestoreCutoverResponse{
+		RestoreID: restoreID,
+		Status:    "restarting",
+		Message:   "迁移包已解包并校验通过，正在安全停止旧服务、原子切换数据目录并重启 axond（旧目录自动保留为 .pre-restore-*）...",
+		Report:    report,
+	}, nil
+}
+
+// PreviewSnapshotRestore performs a read-only dry-run verification of a remote/local CAS snapshot.
+func (s *Service) PreviewSnapshotRestore(ctx context.Context, targetName string, req WebSnapshotRestoreRequest) (*RestoreReport, error) {
+	cfg, err := GetTarget(s.dataDir, targetName)
+	if err != nil {
+		return nil, err
+	}
+	st, err := OpenStore(cfg)
+	if err != nil {
+		return nil, err
+	}
+	pass, err := cfg.ResolvePassphrase(req.Passphrase)
+	if err != nil {
+		return nil, err
+	}
+	snapRef := strings.TrimSpace(req.SnapshotID)
+	if snapRef == "" {
+		snapRef = "latest"
+	}
+	opts := s.buildRestoreOptionsFromWeb(pass, req.PathRemaps, req.KeepLocalNetworkConfig, req.ClearStaleWorktrees, cfg.Encrypted, true)
+	return RestoreSnapshot(ctx, st, snapRef, opts)
+}
+
+// ApplySnapshotRestore downloads and stages a CAS snapshot while axond stays online, then spawns
+// the detached restore cutover helper to stop axond, swap directories, and restart with canary rollback.
+func (s *Service) ApplySnapshotRestore(ctx context.Context, targetName string, req WebSnapshotRestoreRequest) (*RestoreCutoverResponse, error) {
+	cfg, err := GetTarget(s.dataDir, targetName)
+	if err != nil {
+		return nil, err
+	}
+	st, err := OpenStore(cfg)
+	if err != nil {
+		return nil, err
+	}
+	pass, err := cfg.ResolvePassphrase(req.Passphrase)
+	if err != nil {
+		return nil, err
+	}
+	helperBin, daemonBin, err := s.resolveCutoverBinaries()
+	if err != nil {
+		return nil, err
+	}
+	if err := s.checkNoActiveUpgradeOrCutover(); err != nil {
+		return nil, err
+	}
+	snapRef := strings.TrimSpace(req.SnapshotID)
+	if snapRef == "" {
+		snapRef = "latest"
+	}
+
+	jobID, err := s.beginJob("restore", cfg.Name, "manual", fmt.Sprintf("正在从 %s 下载并校验快照 %s...", cfg.Name, snapRef))
+	if err != nil {
+		return nil, err
+	}
+	cutoverLaunched := false
+	defer func() {
+		if !cutoverLaunched {
+			s.endJob(jobID)
+		}
+	}()
+
+	opts := s.buildRestoreOptionsFromWeb(pass, req.PathRemaps, req.KeepLocalNetworkConfig, req.ClearStaleWorktrees, cfg.Encrypted, false)
+	stagingDir, report, err := StageSnapshotForCutover(ctx, st, snapRef, opts)
+	if err != nil {
+		return nil, err
+	}
+	restoreID, err := s.spawnDetachedRestoreCutover(helperBin, daemonBin, stagingDir)
+	if err != nil {
+		_ = os.RemoveAll(stagingDir)
+		return nil, err
+	}
+	cutoverLaunched = true
+	return &RestoreCutoverResponse{
+		RestoreID: restoreID,
+		Status:    "restarting",
+		Message:   fmt.Sprintf("快照 %s 已下载并校验通过，正在安全停止旧服务、原子切换数据目录并重启 axond（旧目录自动保留为 .pre-restore-*）...", snapRef),
+		Report:    report,
+	}, nil
+}
+
+func (s *Service) checkNoActiveUpgradeOrCutover() error {
+	s.mu.Lock()
+	pending := s.cutoverPending
+	s.mu.Unlock()
+	if pending || isAdvisoryLockHeld(RestoreCutoverLockPath(s.dataDir)) {
+		return fmt.Errorf("another restore cutover is already running")
+	}
+	if isAdvisoryLockHeld(filepath.Join(s.dataDir, "upgrade_apply.lock")) {
+		return fmt.Errorf("cannot restore while a daemon self-upgrade is already running")
+	}
+	return nil
+}
+
+func (s *Service) resolveCutoverBinaries() (helperBin, daemonBin string, err error) {
+	exe, err := os.Executable()
+	if err != nil || exe == "" {
+		return "", "", fmt.Errorf("cannot resolve current axond executable: %w", err)
+	}
+	if resolved, rErr := filepath.EvalSymlinks(exe); rErr == nil && resolved != "" {
+		exe = resolved
+	}
+	daemonBin = exe
+
+	if s.helperBin != "" {
+		return s.helperBin, daemonBin, nil
+	}
+	// Prefer sibling `axon` binary next to `axond`, then PATH.
+	sibling := filepath.Join(filepath.Dir(daemonBin), "axon")
+	if info, stErr := os.Stat(sibling); stErr == nil && !info.IsDir() && info.Mode()&0o111 != 0 {
+		return sibling, daemonBin, nil
+	}
+	if lp, lpErr := exec.LookPath("axon"); lpErr == nil && lp != "" {
+		return lp, daemonBin, nil
+	}
+	return "", "", fmt.Errorf("cannot locate `axon` CLI helper binary required for safe live restore (looked in %s and PATH)", filepath.Dir(daemonBin))
+}
+
+func (s *Service) spawnDetachedRestoreCutover(helperBin, daemonBin, stagingDir string) (string, error) {
+	s.mu.Lock()
+	if s.cutoverPending {
+		s.mu.Unlock()
+		return "", fmt.Errorf("another restore cutover is already running")
+	}
+	s.cutoverPending = true
+	s.mu.Unlock()
+
+	clearPending := true
+	defer func() {
+		if clearPending {
+			s.mu.Lock()
+			s.cutoverPending = false
+			s.mu.Unlock()
+		}
+	}()
+
+	restoreID := newSnapshotID()
+	statusPath := RestoreStatusFilePath(s.dataDir)
+	lockPath := RestoreCutoverLockPath(s.dataDir)
+	daemonArgs := ensureDataDirArg(append([]string(nil), os.Args[1:]...), s.dataDir)
+	effectiveHealthURL := deriveEffectiveHealthURL(stagingDir, s.healthURL, daemonArgs)
+
+	writeRestoreCutoverStatus(statusPath, RestoreCutoverStatus{
+		RestoreID: restoreID,
+		Phase:     "restarting",
+		Message:   "正在停止旧服务、原子切换数据目录并重启 axond...",
+	})
+
+	spec := RestoreCutoverSpec{
+		RestoreID:     restoreID,
+		OldPID:        os.Getpid(),
+		DaemonBin:     daemonBin,
+		DaemonArgs:    daemonArgs,
+		TargetDataDir: s.dataDir,
+		StagingDir:    stagingDir,
+		HealthURL:     effectiveHealthURL,
+		StatusFile:    statusPath,
+		LockFile:      lockPath,
+		StopTimeout:   20,
+		CanaryTimeout: 30,
+		CreatedAt:     time.Now().UTC(),
+	}
+	raw, err := json.MarshalIndent(spec, "", "  ")
+	if err != nil {
+		return "", err
+	}
+	specFile, err := os.CreateTemp(filepath.Dir(s.dataDir), ".axon-restore-spec-*.json")
+	if err != nil {
+		return "", fmt.Errorf("create restore spec file: %w", err)
+	}
+	specPath := specFile.Name()
+	if err := specFile.Chmod(0o600); err != nil {
+		_ = specFile.Close()
+		_ = os.Remove(specPath)
+		return "", err
+	}
+	if _, err := specFile.Write(raw); err != nil {
+		_ = specFile.Close()
+		_ = os.Remove(specPath)
+		return "", err
+	}
+	if err := specFile.Close(); err != nil {
+		_ = os.Remove(specPath)
+		return "", err
+	}
+
+	logPath := filepath.Join(filepath.Dir(s.dataDir), ".axon-restore-cutover.log")
+	logFile, _ := os.OpenFile(logPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+
+	cmd := exec.Command(helperBin, "backup", "_apply-restore", "--spec", specPath)
+	if logFile != nil {
+		cmd.Stdout = logFile
+		cmd.Stderr = logFile
+	}
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+	if err := cmd.Start(); err != nil {
+		if logFile != nil {
+			_ = logFile.Close()
+		}
+		_ = os.Remove(specPath)
+		return "", fmt.Errorf("spawn detached restore helper: %w", err)
+	}
+	if logFile != nil {
+		_ = logFile.Close()
+	}
+	_ = cmd.Process.Release()
+	clearPending = false
+	return restoreID, nil
 }
 
 // GetSchedule loads the persisted automated backup schedule policy (or defaults).
@@ -1098,7 +1559,7 @@ func (s *Service) getDataDirBreakdown(ctx context.Context) DataDirBreakdown {
 		rel := filepath.ToSlash(relFS)
 		if d.IsDir() {
 			// Skip walking giant git worktree directories (tens of thousands of files) so Overview stays <20ms.
-			if rel == "worktrees" || rel == ".backup-exports" || strings.HasPrefix(path.Base(rel), ".pre-restore-") {
+			if rel == "worktrees" || rel == ".backup-exports" || rel == ".backup-imports" || strings.HasPrefix(path.Base(rel), ".pre-restore-") {
 				return filepath.SkipDir
 			}
 			return nil

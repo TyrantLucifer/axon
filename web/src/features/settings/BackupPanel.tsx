@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 import {
   Check,
   CheckCircle2,
@@ -19,32 +19,44 @@ import {
   Play,
   Plus,
   RefreshCw,
+  RotateCcw,
   ShieldAlert,
   ShieldCheck,
   Trash2,
+  Upload,
   Wrench,
 } from "lucide-react";
 import {
+  api,
+  applyBackupImport,
+  applyBackupSnapshotRestore,
   createBackupExport,
   deleteBackupTarget,
   getBackupOverview,
+  getBackupRestoreStatus,
   listBackupSnapshots,
+  previewBackupImport,
+  previewBackupSnapshotRestore,
   pruneBackupTarget,
   pushBackupTarget,
   saveBackupSchedule,
   saveBackupTarget,
   testBackupDraftTarget,
   testBackupTarget,
+  uploadBackupImportArchive,
   verifyBackupTarget,
 } from "../../api/client";
 import type {
   BackupOverviewResponse,
+  BackupPathRemap,
   BackupPruneReport,
+  BackupRestoreReport,
   BackupSchedulePolicy,
   BackupSnapshotSummary,
   BackupStagedExportInfo,
   BackupTargetConfig,
   BackupTargetSummary,
+  BackupUploadedImportInfo,
   BackupVerifyReport,
 } from "../../types";
 import { withBasePath } from "../../utils/basePath";
@@ -86,6 +98,47 @@ export function BackupPanel() {
   const [stagedExport, setStagedExport] = useState<BackupStagedExportInfo | null>(null);
   const [remapOld, setRemapOld] = useState("/home/olduser");
   const [remapNew, setRemapNew] = useState("/home/newuser");
+
+  // Offline archive import state
+  const [importOpen, setImportOpen] = useState(false);
+  const [importSourceMode, setImportSourceMode] = useState<"upload" | "server_path">("upload");
+  const [uploadingArchive, setUploadingArchive] = useState(false);
+  const [uploadedInfo, setUploadedInfo] = useState<BackupUploadedImportInfo | null>(null);
+  const [serverArchivePath, setServerArchivePath] = useState("");
+  const [importPassphrase, setImportPassphrase] = useState("");
+  const [importRemaps, setImportRemaps] = useState<BackupPathRemap[]>([
+    { old_prefix: "", new_prefix: "" },
+  ]);
+  const [importKeepNet, setImportKeepNet] = useState(true);
+  const [importClearWT, setImportClearWT] = useState(true);
+  const [previewingImport, setPreviewingImport] = useState(false);
+  const [importPreview, setImportPreview] = useState<BackupRestoreReport | null>(null);
+  const [confirmedImportReq, setConfirmedImportReq] = useState<{
+    upload_id?: string;
+    server_path?: string;
+    passphrase?: string;
+    path_remaps?: BackupPathRemap[];
+    keep_local_network_config: boolean;
+    clear_stale_worktrees: boolean;
+  } | null>(null);
+  const importPreviewSeqRef = useRef(0);
+  const [applyingImport, setApplyingImport] = useState(false);
+
+  // Cloud snapshot one-click restore state (isolated from offline import remaps)
+  const [restoreSnapId, setRestoreSnapId] = useState("");
+  const [snapRemaps, setSnapRemaps] = useState<BackupPathRemap[]>([
+    { old_prefix: "", new_prefix: "" },
+  ]);
+  const [snapKeepNet, setSnapKeepNet] = useState(true);
+  const [snapClearWT, setSnapClearWT] = useState(true);
+  const [previewingSnapRestore, setPreviewingSnapRestore] = useState(false);
+  const [snapRestorePreview, setSnapRestorePreview] = useState<BackupRestoreReport | null>(null);
+  const [applyingSnapRestore, setApplyingSnapRestore] = useState(false);
+
+  // Live daemon restart watcher after Web UI restore cutover (verifies durable restore_id terminal status)
+  const [cutoverPhase, setCutoverPhase] = useState<"idle" | "restarting" | "succeeded" | "failed">("idle");
+  const [cutoverRestoreId, setCutoverRestoreId] = useState("");
+  const [cutoverMsg, setCutoverMsg] = useState("");
 
   // Target editor state
   const [editorOpen, setEditorOpen] = useState(false);
@@ -315,6 +368,8 @@ export function BackupPanel() {
     setInspectedTarget(item);
     setVerifyReport(null);
     setPruneReport(null);
+    setSnapRestorePreview(null);
+    setRestoreSnapId("");
     setLoadingSnapshots(true);
     setErrorMsg("");
     try {
@@ -376,6 +431,171 @@ export function BackupPanel() {
       setErrorMsg(err instanceof Error ? err.message : "清理旧快照失败");
     } finally {
       setPruning(false);
+    }
+  };
+
+  // Poll durable restore status + /healthz while axond performs atomic restore cutover and restarts.
+  useEffect(() => {
+    if (cutoverPhase !== "restarting" || !cutoverRestoreId) return;
+    let cancelled = false;
+    const deadline = Date.now() + 90_000;
+    const poll = async () => {
+      if (Date.now() > deadline) {
+        if (!cancelled) {
+          setCutoverPhase("failed");
+          setCutoverMsg("等待服务恢复超时（90s），请检查主机 axond 运行状态与 .axon-restore-cutover.log。");
+        }
+        return;
+      }
+      try {
+        const h = await api.healthz();
+        if (cancelled || h?.status !== "ok") return;
+        const stRes = await getBackupRestoreStatus();
+        if (cancelled) return;
+        const st = stRes?.status;
+        if (!st || st.restore_id !== cutoverRestoreId) return;
+        if (st.phase === "succeeded") {
+          setCutoverPhase("succeeded");
+          setCutoverMsg(
+            st.previous_backup_dir
+              ? `数据已恢复且服务重启就绪（原目录已安全保留至 ${st.previous_backup_dir}）！点击右侧刷新页面加载还原后的全部数据。`
+              : "数据已恢复且服务重启就绪！点击右侧刷新页面加载还原后的全部数据。"
+          );
+          void loadOverview(true);
+        } else if (st.phase === "rolled_back" || st.phase === "failed") {
+          setCutoverPhase("failed");
+          setCutoverMsg(`${st.message}${st.error ? `（详情：${st.error}）` : ""}`);
+          void loadOverview(true);
+        }
+      } catch {
+        // Expected transient disconnect while axond stops and restarts.
+      }
+    };
+    const timer = window.setInterval(() => void poll(), 1500);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [cutoverPhase, cutoverRestoreId, loadOverview]);
+
+  const beginCutoverWatcher = (restoreId: string, msg: string) => {
+    setCutoverRestoreId(restoreId);
+    setCutoverMsg(msg);
+    setCutoverPhase("restarting");
+  };
+
+  const cleanRemaps = (list: BackupPathRemap[]): BackupPathRemap[] =>
+    list.filter((r) => r.old_prefix.trim() && r.new_prefix.trim());
+
+  const invalidateImportPreview = () => {
+    importPreviewSeqRef.current++;
+    setImportPreview(null);
+    setConfirmedImportReq(null);
+  };
+
+  const handleUploadArchiveFile = async (file: File | null) => {
+    if (!file) return;
+    // Clear previous upload, preview, and passphrase immediately so failed uploads never reuse stale state.
+    invalidateImportPreview();
+    setUploadedInfo(null);
+    setImportPassphrase("");
+    setUploadingArchive(true);
+    setErrorMsg("");
+    try {
+      const info = await uploadBackupImportArchive(file);
+      setUploadedInfo(info);
+      notify(`已上传迁移包「${info.filename}」(${formatBackupBytes(info.size)})，请点击校验并预览`);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : "上传迁移包失败");
+    } finally {
+      setUploadingArchive(false);
+    }
+  };
+
+  const handlePreviewImport = async () => {
+    const reqSnapshot = {
+      upload_id: importSourceMode === "upload" ? uploadedInfo?.id : undefined,
+      server_path: importSourceMode === "server_path" ? serverArchivePath.trim() : undefined,
+      passphrase: importPassphrase || undefined,
+      path_remaps: cleanRemaps(importRemaps),
+      keep_local_network_config: importKeepNet,
+      clear_stale_worktrees: importClearWT,
+    };
+    const seq = ++importPreviewSeqRef.current;
+    setPreviewingImport(true);
+    setImportPreview(null);
+    setConfirmedImportReq(null);
+    setErrorMsg("");
+    try {
+      const res = await previewBackupImport(reqSnapshot);
+      if (seq !== importPreviewSeqRef.current) return; // Discard stale response if user edited form mid-flight.
+      setImportPreview(res.report);
+      setConfirmedImportReq(reqSnapshot);
+      notify(`校验通过：共 ${res.report.files_restored} 个文件，可安全导入`);
+    } catch (err) {
+      if (seq !== importPreviewSeqRef.current) return;
+      setErrorMsg(err instanceof Error ? err.message : "校验迁移包失败");
+    } finally {
+      if (seq === importPreviewSeqRef.current) {
+        setPreviewingImport(false);
+      }
+    }
+  };
+
+  const handleApplyImport = async () => {
+    if (!confirmedImportReq) return;
+    setApplyingImport(true);
+    setErrorMsg("");
+    try {
+      const res = await applyBackupImport(confirmedImportReq);
+      beginCutoverWatcher(res.restore_id, res.message);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : "执行导入恢复失败");
+    } finally {
+      setApplyingImport(false);
+    }
+  };
+
+  const handlePreviewSnapshotRestore = async (snapId: string) => {
+    if (!inspectedTarget) return;
+    setRestoreSnapId(snapId);
+    setPreviewingSnapRestore(true);
+    setSnapRestorePreview(null);
+    setErrorMsg("");
+    try {
+      const res = await previewBackupSnapshotRestore(inspectedTarget.config.name, {
+        snapshot_id: snapId,
+        passphrase: inspectPassphrase || undefined,
+        path_remaps: cleanRemaps(snapRemaps),
+        keep_local_network_config: snapKeepNet,
+        clear_stale_worktrees: snapClearWT,
+      });
+      setSnapRestorePreview(res.report);
+      notify(`快照 ${snapId} 校验通过，共 ${res.report.files_restored} 个文件`);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : "校验快照失败");
+    } finally {
+      setPreviewingSnapRestore(false);
+    }
+  };
+
+  const handleApplySnapshotRestore = async () => {
+    if (!inspectedTarget || !restoreSnapId) return;
+    setApplyingSnapRestore(true);
+    setErrorMsg("");
+    try {
+      const res = await applyBackupSnapshotRestore(inspectedTarget.config.name, {
+        snapshot_id: restoreSnapId,
+        passphrase: inspectPassphrase || undefined,
+        path_remaps: cleanRemaps(snapRemaps),
+        keep_local_network_config: snapKeepNet,
+        clear_stale_worktrees: snapClearWT,
+      });
+      beginCutoverWatcher(res.restore_id, res.message);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : "恢复云端快照失败");
+    } finally {
+      setApplyingSnapRestore(false);
     }
   };
 
@@ -507,7 +727,71 @@ export function BackupPanel() {
         </div>
       )}
 
-      {/* 1. Data Asset Overview & One-Click Offline Migration Export */}
+      {cutoverPhase !== "idle" && (
+        <div
+          style={{
+            padding: "12px 14px",
+            borderRadius: 10,
+            border: `1px solid ${
+              cutoverPhase === "succeeded"
+                ? "var(--ax-corp-bd)"
+                : cutoverPhase === "failed"
+                ? "var(--red)"
+                : "var(--accent)"
+            }`,
+            background:
+              cutoverPhase === "succeeded"
+                ? "var(--ax-corp-bg)"
+                : cutoverPhase === "failed"
+                ? "var(--red-soft)"
+                : "var(--accent-soft)",
+            color:
+              cutoverPhase === "succeeded"
+                ? "var(--ax-corp-fg)"
+                : cutoverPhase === "failed"
+                ? "var(--red)"
+                : "var(--text-strong)",
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "space-between",
+            gap: 12,
+            flexWrap: "wrap",
+            fontSize: 13,
+          }}
+        >
+          <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+            {cutoverPhase === "restarting" ? (
+              <Loader2 size={15} className="spin" />
+            ) : cutoverPhase === "succeeded" ? (
+              <CheckCircle2 size={15} />
+            ) : (
+              <ShieldAlert size={15} />
+            )}
+            <span>{cutoverMsg}</span>
+          </div>
+          {cutoverPhase === "succeeded" && (
+            <button
+              type="button"
+              className="ax-btn ax-btn-primary ax-btn-sm"
+              onClick={() => window.location.reload()}
+            >
+              <RefreshCw size={12} />
+              <span>立即刷新页面</span>
+            </button>
+          )}
+          {cutoverPhase === "failed" && (
+            <button
+              type="button"
+              className="ax-btn ax-btn-sm"
+              onClick={() => setCutoverPhase("idle")}
+            >
+              关闭提示
+            </button>
+          )}
+        </div>
+      )}
+
+      {/* 1. Data Asset Overview & One-Click Offline Migration Export / Import */}
       <section className="ax-card">
         <div
           style={{
@@ -522,14 +806,30 @@ export function BackupPanel() {
             <Database size={16} />
             <span>主端数据资产与离线整机搬迁</span>
           </div>
-          <button
-            type="button"
-            className="ax-btn ax-btn-primary ax-btn-sm"
-            onClick={() => setExportOpen((v) => !v)}
-          >
-            <FolderArchive size={13} />
-            <span>{exportOpen ? "收起导出面板" : "一键导出全量迁移包"}</span>
-          </button>
+          <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+            <button
+              type="button"
+              className={`ax-btn ax-btn-sm ${importOpen ? "ax-btn-primary" : ""}`}
+              onClick={() => {
+                setImportOpen((v) => !v);
+                setExportOpen(false);
+              }}
+            >
+              <Upload size={13} />
+              <span>{importOpen ? "收起导入面板" : "导入迁移包"}</span>
+            </button>
+            <button
+              type="button"
+              className="ax-btn ax-btn-primary ax-btn-sm"
+              onClick={() => {
+                setExportOpen((v) => !v);
+                setImportOpen(false);
+              }}
+            >
+              <FolderArchive size={13} />
+              <span>{exportOpen ? "收起导出面板" : "一键导出全量迁移包"}</span>
+            </button>
+          </div>
         </div>
 
         <div
@@ -573,6 +873,246 @@ export function BackupPanel() {
             </div>
           </div>
         </div>
+
+        {importOpen && (
+          <div
+            style={{
+              marginTop: 14,
+              padding: 14,
+              borderRadius: 10,
+              border: "1px solid var(--accent)",
+              background: "var(--rail-bg)",
+              display: "flex",
+              flexDirection: "column",
+              gap: 12,
+            }}
+          >
+            <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: 8 }}>
+              <div style={{ fontSize: 13, fontWeight: 600 }}>
+                <Upload size={14} style={{ verticalAlign: -2, marginRight: 6 }} />
+                导入离线迁移包（`.tar.zst` / `.tar.zst.enc`）
+              </div>
+              <div className="ax-segmented" role="tablist">
+                <button
+                  type="button"
+                  className={`ax-segmented-btn ${importSourceMode === "upload" ? "is-active" : ""}`}
+                  onClick={() => {
+                    setImportSourceMode("upload");
+                    invalidateImportPreview();
+                  }}
+                >
+                  浏览器上传文件
+                </button>
+                <button
+                  type="button"
+                  className={`ax-segmented-btn ${importSourceMode === "server_path" ? "is-active" : ""}`}
+                  onClick={() => {
+                    setImportSourceMode("server_path");
+                    invalidateImportPreview();
+                  }}
+                >
+                  服务器本地路径（大包推荐）
+                </button>
+              </div>
+            </div>
+
+            {importSourceMode === "upload" ? (
+              <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
+                <label className="ax-btn ax-btn-sm" style={{ cursor: "pointer" }}>
+                  {uploadingArchive ? <Loader2 size={13} className="spin" /> : <Upload size={13} />}
+                  <span>{uploadingArchive ? "正在流式上传..." : "选择迁移包文件"}</span>
+                  <input
+                    type="file"
+                    accept=".zst,.enc,.tar"
+                    style={{ display: "none" }}
+                    disabled={uploadingArchive}
+                    onChange={(e) => void handleUploadArchiveFile(e.target.files?.[0] ?? null)}
+                  />
+                </label>
+                {uploadedInfo ? (
+                  <span className="ax-badge" style={{ color: "var(--ax-corp-fg)", background: "var(--ax-corp-bg)", borderColor: "var(--ax-corp-bd)" }}>
+                    <CheckCircle2 size={11} />
+                    <span className="ax-mono">
+                      {uploadedInfo.filename} ({formatBackupBytes(uploadedInfo.size)})
+                    </span>
+                  </span>
+                ) : (
+                  <span style={{ fontSize: 12, color: "var(--muted)" }}>
+                    流式落盘不占内存；如文件超过数 GB，也可先 scp 到本机再切换到「服务器本地路径」。
+                  </span>
+                )}
+              </div>
+            ) : (
+              <div>
+                <label style={fieldLabelStyle}>服务器上的迁移包绝对路径 *</label>
+                <input
+                  className="ax-input ax-mono"
+                  placeholder="/tmp/axon-backup-20270101.tar.zst"
+                  value={serverArchivePath}
+                  onChange={(e) => {
+                    setServerArchivePath(e.target.value);
+                    invalidateImportPreview();
+                  }}
+                />
+              </div>
+            )}
+
+            <div style={{ maxWidth: 420 }}>
+              <label style={fieldLabelStyle}>加密主密码（若迁移包未加密可留空）</label>
+              <input
+                type="password"
+                className="ax-input ax-mono"
+                placeholder="输入导出时设置的备份主密码"
+                value={importPassphrase}
+                onChange={(e) => {
+                  setImportPassphrase(e.target.value);
+                  invalidateImportPreview();
+                }}
+              />
+            </div>
+
+            {/* Path remaps */}
+            <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+              <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
+                <label style={{ ...fieldLabelStyle, marginBottom: 0 }}>
+                  跨机器路径重映射（可选，自动改写项目/会话的 repo_path）
+                </label>
+                <button
+                  type="button"
+                  className="ax-btn ax-btn-sm"
+                  onClick={() => {
+                    setImportRemaps((r) => [...r, { old_prefix: "", new_prefix: "" }]);
+                    invalidateImportPreview();
+                  }}
+                >
+                  <Plus size={11} />
+                  <span>添加映射</span>
+                </button>
+              </div>
+              {importRemaps.map((rm, idx) => (
+                <div key={idx} style={{ display: "flex", gap: 8, alignItems: "center" }}>
+                  <input
+                    className="ax-input ax-mono"
+                    style={{ flex: 1 }}
+                    placeholder="旧机器前缀（例如 /home/olduser）"
+                    value={rm.old_prefix}
+                    onChange={(e) => {
+                      setImportRemaps((prev) =>
+                        prev.map((it, i) => (i === idx ? { ...it, old_prefix: e.target.value } : it))
+                      );
+                      invalidateImportPreview();
+                    }}
+                  />
+                  <span style={{ color: "var(--muted)" }}>→</span>
+                  <input
+                    className="ax-input ax-mono"
+                    style={{ flex: 1 }}
+                    placeholder="新机器前缀（例如 /data00/newuser）"
+                    value={rm.new_prefix}
+                    onChange={(e) => {
+                      setImportRemaps((prev) =>
+                        prev.map((it, i) => (i === idx ? { ...it, new_prefix: e.target.value } : it))
+                      );
+                      invalidateImportPreview();
+                    }}
+                  />
+                  {importRemaps.length > 1 && (
+                    <button
+                      type="button"
+                      className="ax-btn ax-btn-sm"
+                      onClick={() => {
+                        setImportRemaps((prev) => prev.filter((_, i) => i !== idx));
+                        invalidateImportPreview();
+                      }}
+                    >
+                      <Trash2 size={11} />
+                    </button>
+                  )}
+                </div>
+              ))}
+            </div>
+
+            <div style={{ display: "flex", gap: 18, flexWrap: "wrap", fontSize: 13 }}>
+              <label style={checkboxLabelStyle}>
+                <input
+                  type="checkbox"
+                  checked={importKeepNet}
+                  onChange={(e) => {
+                    setImportKeepNet(e.target.checked);
+                    invalidateImportPreview();
+                  }}
+                />
+                <span>保留本机网络配置（推荐，重启后沿用当前网址访问）</span>
+              </label>
+              <label style={checkboxLabelStyle}>
+                <input
+                  type="checkbox"
+                  checked={importClearWT}
+                  onChange={(e) => {
+                    setImportClearWT(e.target.checked);
+                    invalidateImportPreview();
+                  }}
+                />
+                <span>自动清理旧机器失效的 worktree 路径</span>
+              </label>
+            </div>
+
+            <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
+              <button
+                type="button"
+                className="ax-btn ax-btn-sm"
+                disabled={
+                  previewingImport ||
+                  uploadingArchive ||
+                  (importSourceMode === "upload" ? !uploadedInfo : !serverArchivePath.trim())
+                }
+                onClick={() => void handlePreviewImport()}
+              >
+                {previewingImport ? <Loader2 size={13} className="spin" /> : <ShieldCheck size={13} />}
+                <span>第 1 步：校验并预览</span>
+              </button>
+              {importPreview && (
+                <button
+                  type="button"
+                  className="ax-btn ax-btn-danger ax-btn-sm"
+                  disabled={applyingImport || Boolean(activeJob) || cutoverPhase === "restarting"}
+                  onClick={() => void handleApplyImport()}
+                >
+                  {applyingImport ? <Loader2 size={13} className="spin" /> : <RotateCcw size={13} />}
+                  <span>{applyingImport ? "正在解包并切换..." : "第 2 步：确认导入并自动重启恢复"}</span>
+                </button>
+              )}
+            </div>
+
+            {importPreview && (
+              <div
+                style={{
+                  padding: 12,
+                  borderRadius: 9,
+                  border: "1px solid var(--ax-corp-bd)",
+                  background: "var(--ax-corp-bg)",
+                  color: "var(--ax-corp-fg)",
+                  fontSize: 12.5,
+                  display: "flex",
+                  flexDirection: "column",
+                  gap: 4,
+                }}
+              >
+                <div>
+                  <strong>✓ 迁移包校验通过（只读预览，尚未修改本机数据）</strong>
+                </div>
+                <div>
+                  源主机：<code className="ax-mono">{importPreview.source_hostname || "未知"}</code> · 共{" "}
+                  <strong>{importPreview.files_restored}</strong> 个文件（+{importPreview.symlinks_restored}{" "}
+                  个符号链接），总计 <strong>{formatBackupBytes(importPreview.bytes_restored)}</strong>
+                </div>
+                <div style={{ opacity: 0.9 }}>
+                  安全保障：确认导入后会先在隔离暂存区完成解包、校验与 SQLite 路径重映射，再优雅停止旧进程原子切换（原数据目录自动保留至 <code className="ax-mono">.pre-restore-*</code>，若重启探活失败自动回滚）。
+                </div>
+              </div>
+            )}
+          </div>
+        )}
 
         {exportOpen && (
           <form
@@ -1507,20 +2047,131 @@ export function BackupPanel() {
                           {formatBackupBytes(s.total_bytes)}
                         </td>
                         <td style={tdStyle}>
-                          <button
-                            type="button"
-                            className="ax-btn ax-btn-sm"
-                            onClick={() => void copyText(`snap-${s.id}`, cmd)}
-                          >
-                            {copiedKey === `snap-${s.id}` ? <Check size={12} /> : <Copy size={12} />}
-                            <span>{copiedKey === `snap-${s.id}` ? "已复制" : "复制恢复命令"}</span>
-                          </button>
+                          <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+                            <button
+                              type="button"
+                              className="ax-btn ax-btn-primary ax-btn-sm"
+                              disabled={previewingSnapRestore || cutoverPhase === "restarting"}
+                              onClick={() => void handlePreviewSnapshotRestore(s.id)}
+                            >
+                              {previewingSnapRestore && restoreSnapId === s.id ? (
+                                <Loader2 size={12} className="spin" />
+                              ) : (
+                                <RotateCcw size={12} />
+                              )}
+                              <span>一键恢复</span>
+                            </button>
+                            <button
+                              type="button"
+                              className="ax-btn ax-btn-sm"
+                              onClick={() => void copyText(`snap-${s.id}`, cmd)}
+                            >
+                              {copiedKey === `snap-${s.id}` ? <Check size={12} /> : <Copy size={12} />}
+                              <span>{copiedKey === `snap-${s.id}` ? "已复制" : "复制命令"}</span>
+                            </button>
+                          </div>
                         </td>
                       </tr>
                     );
                   })}
                 </tbody>
               </table>
+            </div>
+          )}
+
+          {/* Inline Cloud Snapshot One-Click Restore confirmation card */}
+          {snapRestorePreview && restoreSnapId && (
+            <div
+              style={{
+                marginTop: 12,
+                padding: 12,
+                borderRadius: 9,
+                border: "1px solid var(--accent)",
+                background: "var(--rail-bg)",
+                display: "flex",
+                flexDirection: "column",
+                gap: 8,
+                fontSize: 12.5,
+              }}
+            >
+              <div>
+                <strong>
+                  ✓ 快照 <code className="ax-mono">{restoreSnapId}</code> 校验通过
+                </strong>
+                ：源主机 <code className="ax-mono">{snapRestorePreview.source_hostname || "未知"}</code>，共{" "}
+                <strong>{snapRestorePreview.files_restored}</strong> 个文件（
+                {formatBackupBytes(snapRestorePreview.bytes_restored)}）
+              </div>
+              <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
+                <span style={{ fontSize: 12, color: "var(--text-secondary)" }}>路径重映射（可选）：</span>
+                <input
+                  className="ax-input ax-mono"
+                  style={{ flex: 1, minWidth: 140 }}
+                  placeholder="旧前缀（如 /home/old）"
+                  value={snapRemaps[0]?.old_prefix || ""}
+                  onChange={(e) =>
+                    setSnapRemaps((prev) => [
+                      { old_prefix: e.target.value, new_prefix: prev[0]?.new_prefix || "" },
+                      ...prev.slice(1),
+                    ])
+                  }
+                />
+                <span style={{ color: "var(--muted)" }}>→</span>
+                <input
+                  className="ax-input ax-mono"
+                  style={{ flex: 1, minWidth: 140 }}
+                  placeholder="新前缀（如 /home/new）"
+                  value={snapRemaps[0]?.new_prefix || ""}
+                  onChange={(e) =>
+                    setSnapRemaps((prev) => [
+                      { old_prefix: prev[0]?.old_prefix || "", new_prefix: e.target.value },
+                      ...prev.slice(1),
+                    ])
+                  }
+                />
+              </div>
+              <div style={{ display: "flex", gap: 14, flexWrap: "wrap" }}>
+                <label style={checkboxLabelStyle}>
+                  <input
+                    type="checkbox"
+                    checked={snapKeepNet}
+                    onChange={(e) => setSnapKeepNet(e.target.checked)}
+                  />
+                  <span>保留本机网络配置</span>
+                </label>
+                <label style={checkboxLabelStyle}>
+                  <input
+                    type="checkbox"
+                    checked={snapClearWT}
+                    onChange={(e) => setSnapClearWT(e.target.checked)}
+                  />
+                  <span>清理失效 worktree 路径</span>
+                </label>
+              </div>
+              <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
+                <button
+                  type="button"
+                  className="ax-btn ax-btn-danger ax-btn-sm"
+                  disabled={applyingSnapRestore || Boolean(activeJob) || cutoverPhase === "restarting"}
+                  onClick={() => void handleApplySnapshotRestore()}
+                >
+                  {applyingSnapRestore ? <Loader2 size={12} className="spin" /> : <RotateCcw size={12} />}
+                  <span>{applyingSnapRestore ? "正在下载并准备切换..." : "确认恢复此快照并自动重启"}</span>
+                </button>
+                <button
+                  type="button"
+                  className="ax-btn ax-btn-sm"
+                  onClick={() => {
+                    setSnapRestorePreview(null);
+                    setRestoreSnapId("");
+                  }}
+                >
+                  取消
+                </button>
+                <span style={{ fontSize: 11.5, color: "var(--muted)" }}>
+                  原目录自动备份至 .pre-restore-*，重启探活失败自动回滚。
+                </span>
+              </div>
             </div>
           )}
 

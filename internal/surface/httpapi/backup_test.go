@@ -3,6 +3,8 @@ package httpapi
 import (
 	"bytes"
 	"encoding/json"
+	"io"
+	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -130,10 +132,65 @@ func TestBackupHTTPAPIEndToEnd(t *testing.T) {
 	if err != nil || dlResp.StatusCode != http.StatusOK {
 		t.Fatalf("GET download: err=%v status=%d", err, dlResp.StatusCode)
 	}
+	dlBytes, _ := io.ReadAll(dlResp.Body)
 	_ = dlResp.Body.Close()
 	if !strings.Contains(dlResp.Header.Get("Content-Disposition"), expInfo.Filename) {
 		t.Fatalf("missing Content-Disposition attachment header: %q", dlResp.Header.Get("Content-Disposition"))
 	}
+
+	// 5b. Upload archive via multipart/form-data -> preview import (dry-run) + preview cloud snapshot restore.
+	var mpBuf bytes.Buffer
+	mw := multipart.NewWriter(&mpBuf)
+	part, err := mw.CreateFormFile("file", expInfo.Filename)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = part.Write(dlBytes)
+	_ = mw.Close()
+
+	upResp, err := http.Post(ts.URL+"/api/v1/backup/import/upload", mw.FormDataContentType(), &mpBuf)
+	if err != nil || upResp.StatusCode != http.StatusOK {
+		t.Fatalf("POST import/upload: err=%v status=%d", err, upResp.StatusCode)
+	}
+	var upInfo backup.UploadedImportInfo
+	_ = json.NewDecoder(upResp.Body).Decode(&upInfo)
+	_ = upResp.Body.Close()
+	if upInfo.ID == "" || upInfo.Size != int64(len(dlBytes)) {
+		t.Fatalf("unexpected upload info: %+v", upInfo)
+	}
+
+	prevBody, _ := json.Marshal(backup.WebImportRequest{
+		UploadID:   upInfo.ID,
+		Passphrase: "exp-pass",
+		PathRemaps: []backup.PathRemap{{OldPrefix: "/old", NewPrefix: "/new"}},
+	})
+	prevResp, err := http.Post(ts.URL+"/api/v1/backup/import/preview", "application/json", bytes.NewReader(prevBody))
+	if err != nil || prevResp.StatusCode != http.StatusOK {
+		t.Fatalf("POST import/preview: err=%v status=%d", err, prevResp.StatusCode)
+	}
+	var prevRes struct {
+		Report backup.RestoreReport `json:"report"`
+	}
+	_ = json.NewDecoder(prevResp.Body).Decode(&prevRes)
+	_ = prevResp.Body.Close()
+	if !prevRes.Report.DryRun || prevRes.Report.FilesRestored < 2 {
+		t.Fatalf("unexpected import preview report: %+v", prevRes.Report)
+	}
+
+	// Snapshot restore preview via API.
+	snapPrevResp, err := http.Post(ts.URL+"/api/v1/backup/targets/nas-test/restore/preview", "application/json",
+		strings.NewReader(`{"snapshot_id":"latest","passphrase":"中文主密码🔐"}`))
+	if err != nil || snapPrevResp.StatusCode != http.StatusOK {
+		t.Fatalf("POST targets/nas-test/restore/preview: err=%v status=%d", err, snapPrevResp.StatusCode)
+	}
+	_ = snapPrevResp.Body.Close()
+
+	// Restore cutover status endpoint returns 200 OK for admin.
+	stResp, err := http.Get(ts.URL + "/api/v1/backup/restore/status")
+	if err != nil || stResp.StatusCode != http.StatusOK {
+		t.Fatalf("GET restore/status: err=%v status=%d", err, stResp.StatusCode)
+	}
+	_ = stResp.Body.Close()
 
 	// 6. Non-admin/member SSO principal must receive 403 Forbidden across all backup endpoints.
 	memberPrincipal := auth.Principal{Subject: "ou_member", Roles: []string{"member"}}
@@ -146,6 +203,12 @@ func TestBackupHTTPAPIEndToEnd(t *testing.T) {
 		{http.MethodPost, "/api/v1/backup/targets/test", `{"type":"exec","command":"/bin/true"}`},
 		{http.MethodPost, "/api/v1/backup/export", `{}`},
 		{http.MethodGet, expInfo.DownloadURL, ""},
+		{http.MethodPost, "/api/v1/backup/import/upload", "raw"},
+		{http.MethodPost, "/api/v1/backup/import/preview", `{}`},
+		{http.MethodPost, "/api/v1/backup/import/apply", `{}`},
+		{http.MethodPost, "/api/v1/backup/targets/nas-test/restore/preview", `{}`},
+		{http.MethodPost, "/api/v1/backup/targets/nas-test/restore/apply", `{}`},
+		{http.MethodGet, "/api/v1/backup/restore/status", ""},
 	} {
 		req := httptest.NewRequest(tc.method, tc.path, strings.NewReader(tc.body))
 		req = req.WithContext(auth.WithPrincipal(req.Context(), memberPrincipal))

@@ -2,6 +2,13 @@
 
 All notable changes to **Axon** are documented in this file.
 
+## [v0.1.17] - 2027-01-01
+
+- Add safe Web UI offline migration archive import and one-click cloud snapshot restore (`internal/backup`, `internal/surface/httpapi`, `cmd/axon`, `web`):
+  - **Web UI (`Settings → 备份与迁移` / `BackupPanel.tsx`)**: Added prominent **导入迁移包** workflow alongside one-click export supporting streaming browser file upload (`multipart/form-data`) or server-local archive paths for multi-GB bundles, passphrase decryption, multi-row `--remap-path` prefixes, local network config preservation, stale worktree cleanup, and a mandatory 2-step dry-run preview → confirmed apply flow. Added **一键恢复** on every cloud snapshot row with isolated options and live cutover polling (`GET /api/v1/backup/restore/status`) that distinguishes `succeeded` vs automatic `rolled_back` / `failed`.
+  - **Safe detached atomic cutover & canary rollback (`internal/backup/restore_apply.go`, `axon backup _apply-restore`)**: Extracts, decrypts, verifies, and applies SQLite path remapping in an isolated sibling staging directory while `axond` remains online; acquires cross-process restore lock (`.axon-restore-cutover.lock`) and rejects concurrent self-upgrades (`upgrade_apply.lock`); gracefully stops old `axond` via `SIGTERM` (never `kill -9`), atomically swaps directories (preserving `.pre-restore-*`), restarts `axond`, verifies loopback `/healthz` (`status=ok` + canonical `data_dir` match), and automatically rolls back to `.pre-restore-*` on canary failure while persisting durable cutover status outside the swapped directory.
+  - **RBAC-protected REST API (`/api/v1/backup/import/*`, `/api/v1/backup/targets/{name}/restore/*`, `/api/v1/backup/restore/status`)**: All new endpoints enforce Owner/Admin authorization with unit and end-to-end cutover/rollback/lock-conflict tests.
+
 ## [v0.1.16] - 2027-01-01
 
 - Deliver Backup & Host Migration Phase 2 (Web UI control plane, native cloud/NAS drivers, automated scheduling, and security hardening):

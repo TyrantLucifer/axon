@@ -254,6 +254,7 @@ func main() {
 	usageSvc := usage.NewService(st, homeDir, dataDir)
 	schedSvc := scheduler.NewService(st, bus, mgr)
 	backupSvc := backup.NewService(dataDir)
+	backupSvc.SetHealthURL(localHTTP + "/healthz")
 
 	extMgr := onecontext.NewExtensionManager(homeDir, dataDir)
 	mgr.SetSkillWriter(&extSkillWriterAdapter{ext: extMgr})

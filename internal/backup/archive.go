@@ -266,30 +266,59 @@ func ExportArchive(ctx context.Context, opts ExportOptions) (*ExportReport, erro
 // ImportArchive verifies and restores a single-file `.axon-backup.tar.zst[.enc]` archive
 // into opts.TargetDataDir with staging, SHA-256 verification, path remapping, and rollback safety.
 func ImportArchive(ctx context.Context, archivePath string, opts RestoreOptions) (*RestoreReport, error) {
+	stagingDir, targetDir, report, err := extractAndStageArchive(ctx, archivePath, opts, !opts.DryRun && !opts.Force)
+	if err != nil {
+		return nil, err
+	}
+	if opts.DryRun {
+		return report, nil
+	}
+	preRestoreDir, err := swapStagedRestore(stagingDir, targetDir, opts.Force)
+	if err != nil {
+		_ = os.RemoveAll(stagingDir)
+		return nil, err
+	}
+	report.PreviousBackupDir = preRestoreDir
+	return report, nil
+}
+
+// StageArchiveForCutover verifies, extracts, and prepares an archive inside a sibling staging
+// directory WITHOUT stopping the live daemon or swapping TargetDataDir yet. Used by Web UI
+// one-click import so multi-GB extraction completes safely before triggering detached cutover.
+func StageArchiveForCutover(ctx context.Context, archivePath string, opts RestoreOptions) (string, *RestoreReport, error) {
+	opts.DryRun = false
+	stagingDir, _, report, err := extractAndStageArchive(ctx, archivePath, opts, false)
+	if err != nil {
+		return "", nil, err
+	}
+	return stagingDir, report, nil
+}
+
+func extractAndStageArchive(ctx context.Context, archivePath string, opts RestoreOptions, checkDaemon bool) (string, string, *RestoreReport, error) {
 	inPath := expandHomePath(archivePath)
 	f, err := os.Open(inPath)
 	if err != nil {
-		return nil, fmt.Errorf("open archive %q: %w", inPath, err)
+		return "", "", nil, fmt.Errorf("open archive %q: %w", inPath, err)
 	}
 	defer f.Close()
 
 	br := bufio.NewReaderSize(f, 64*1024)
 	magic, err := br.Peek(len(encStreamMagic))
 	if err != nil && !errors.Is(err, io.EOF) {
-		return nil, fmt.Errorf("peek archive header: %w", err)
+		return "", "", nil, fmt.Errorf("peek archive header: %w", err)
 	}
 	var compressedReader io.Reader = br
 	if IsEncryptedStreamHeader(magic) {
 		er, err := NewEncryptedStreamReader(br, opts.Passphrase)
 		if err != nil {
-			return nil, err
+			return "", "", nil, err
 		}
 		compressedReader = er
 	}
 
 	zr, err := zstd.NewReader(compressedReader)
 	if err != nil {
-		return nil, fmt.Errorf("open zstd archive: %w", err)
+		return "", "", nil, fmt.Errorf("open zstd archive: %w", err)
 	}
 	defer zr.Close()
 
@@ -298,31 +327,31 @@ func ImportArchive(ctx context.Context, archivePath string, opts RestoreOptions)
 	// 1. Read manifest.json.
 	hdr, err := tr.Next()
 	if err != nil {
-		return nil, fmt.Errorf("read archive manifest header: %w", err)
+		return "", "", nil, fmt.Errorf("read archive manifest header: %w", err)
 	}
 	if hdr.Name != archiveManifestName {
-		return nil, fmt.Errorf("invalid axon backup archive: expected %q as first entry, got %q", archiveManifestName, hdr.Name)
+		return "", "", nil, fmt.Errorf("invalid axon backup archive: expected %q as first entry, got %q", archiveManifestName, hdr.Name)
 	}
 	manifestRaw, err := io.ReadAll(io.LimitReader(tr, 64<<20))
 	if err != nil {
-		return nil, fmt.Errorf("read archive manifest: %w", err)
+		return "", "", nil, fmt.Errorf("read archive manifest: %w", err)
 	}
 	var manifest ArchiveManifest
 	if err := json.Unmarshal(manifestRaw, &manifest); err != nil {
-		return nil, fmt.Errorf("parse archive manifest: %w", err)
+		return "", "", nil, fmt.Errorf("parse archive manifest: %w", err)
 	}
 	if manifest.FormatVersion != ManifestFormatVersion {
-		return nil, fmt.Errorf("unsupported backup archive format version %d", manifest.FormatVersion)
+		return "", "", nil, fmt.Errorf("unsupported backup archive format version %d", manifest.FormatVersion)
 	}
 
 	expectedByPath := make(map[string]AssetEntry, len(manifest.Entries))
 	for _, e := range manifest.Entries {
 		cleanRel, err := validateRestoreRelPath(e.RelPath)
 		if err != nil {
-			return nil, fmt.Errorf("invalid manifest entry %q: %w", e.RelPath, err)
+			return "", "", nil, fmt.Errorf("invalid manifest entry %q: %w", e.RelPath, err)
 		}
 		if _, dup := expectedByPath[cleanRel]; dup {
-			return nil, fmt.Errorf("duplicate manifest entry %q", cleanRel)
+			return "", "", nil, fmt.Errorf("duplicate manifest entry %q", cleanRel)
 		}
 		e.RelPath = cleanRel
 		expectedByPath[cleanRel] = e
@@ -336,27 +365,27 @@ func ImportArchive(ctx context.Context, archivePath string, opts RestoreOptions)
 
 	var (
 		stagingDir string
-		committed  bool
+		keepStage  bool
 	)
 	if !opts.DryRun {
 		targetAbs, err := filepath.Abs(expandHomePath(opts.TargetDataDir))
 		if err != nil {
-			return nil, fmt.Errorf("resolve target data dir: %w", err)
+			return "", "", nil, fmt.Errorf("resolve target data dir: %w", err)
 		}
-		if !opts.Force {
+		if checkDaemon {
 			if err := CheckDaemonNotRunning(targetAbs); err != nil {
-				return nil, err
+				return "", "", nil, err
 			}
 		}
 		if err := os.MkdirAll(filepath.Dir(targetAbs), 0o755); err != nil {
-			return nil, fmt.Errorf("create target parent dir: %w", err)
+			return "", "", nil, fmt.Errorf("create target parent dir: %w", err)
 		}
 		stagingDir, err = os.MkdirTemp(filepath.Dir(targetAbs), ".axon-restore-staging-*")
 		if err != nil {
-			return nil, fmt.Errorf("create restore staging dir: %w", err)
+			return "", "", nil, fmt.Errorf("create restore staging dir: %w", err)
 		}
 		defer func() {
-			if !committed && stagingDir != "" {
+			if !keepStage && stagingDir != "" {
 				_ = os.RemoveAll(stagingDir)
 			}
 		}()
@@ -366,35 +395,35 @@ func ImportArchive(ctx context.Context, archivePath string, opts RestoreOptions)
 	var deferredLinks []deferredSymlink
 	for {
 		if err := ctx.Err(); err != nil {
-			return nil, err
+			return "", "", nil, err
 		}
 		h, err := tr.Next()
 		if errors.Is(err, io.EOF) {
 			break
 		}
 		if err != nil {
-			return nil, fmt.Errorf("read tar entry: %w", err)
+			return "", "", nil, fmt.Errorf("read tar entry: %w", err)
 		}
 		if !strings.HasPrefix(h.Name, "data/") {
 			continue
 		}
 		rel, err := validateRestoreRelPath(strings.TrimPrefix(h.Name, "data/"))
 		if err != nil {
-			return nil, err
+			return "", "", nil, err
 		}
 		expected, ok := expectedByPath[rel]
 		if !ok {
-			return nil, fmt.Errorf("unexpected archive entry %q not declared in manifest", rel)
+			return "", "", nil, fmt.Errorf("unexpected archive entry %q not declared in manifest", rel)
 		}
 		if seen[rel] {
-			return nil, fmt.Errorf("duplicate archive entry %q", rel)
+			return "", "", nil, fmt.Errorf("duplicate archive entry %q", rel)
 		}
 		seen[rel] = true
 
 		switch h.Typeflag {
 		case tar.TypeSymlink:
 			if expected.Kind != AssetSymlink || !isSafeSymlinkTarget(rel, h.Linkname) {
-				return nil, fmt.Errorf("unsafe or mismatched symlink %q -> %q", rel, h.Linkname)
+				return "", "", nil, fmt.Errorf("unsafe or mismatched symlink %q -> %q", rel, h.Linkname)
 			}
 			deferredLinks = append(deferredLinks, deferredSymlink{
 				RelPath:    rel,
@@ -404,7 +433,7 @@ func ImportArchive(ctx context.Context, archivePath string, opts RestoreOptions)
 
 		case tar.TypeReg, tar.TypeRegA:
 			if expected.Kind != AssetFile {
-				return nil, fmt.Errorf("mismatched file type for %q", rel)
+				return "", "", nil, fmt.Errorf("mismatched file type for %q", rel)
 			}
 			hasher := sha256.New()
 			tee := io.TeeReader(tr, hasher)
@@ -413,7 +442,7 @@ func ImportArchive(ctx context.Context, archivePath string, opts RestoreOptions)
 				written, err = io.Copy(io.Discard, tee)
 			} else {
 				if err := verifyNoSymlinkAncestors(stagingDir, rel); err != nil {
-					return nil, err
+					return "", "", nil, err
 				}
 				dst := filepath.Join(stagingDir, filepath.FromSlash(rel))
 				modNS := expected.ModTimeNS
@@ -423,11 +452,11 @@ func ImportArchive(ctx context.Context, archivePath string, opts RestoreOptions)
 				written, err = writeRestoredFile(dst, tee, fs.FileMode(expected.Mode).Perm(), modNS)
 			}
 			if err != nil {
-				return nil, fmt.Errorf("restore file %q: %w", rel, err)
+				return "", "", nil, fmt.Errorf("restore file %q: %w", rel, err)
 			}
 			gotHash := hex.EncodeToString(hasher.Sum(nil))
 			if expected.SHA256 != "" && gotHash != expected.SHA256 {
-				return nil, fmt.Errorf("checksum mismatch for %q (got %s, expected %s)", rel, gotHash, expected.SHA256)
+				return "", "", nil, fmt.Errorf("checksum mismatch for %q (got %s, expected %s)", rel, gotHash, expected.SHA256)
 			}
 			report.FilesRestored++
 			report.BytesRestored += written
@@ -435,32 +464,32 @@ func ImportArchive(ctx context.Context, archivePath string, opts RestoreOptions)
 	}
 
 	if len(seen) != len(expectedByPath) {
-		return nil, fmt.Errorf("incomplete archive: restored %d of %d manifest entries", len(seen), len(expectedByPath))
+		return "", "", nil, fmt.Errorf("incomplete archive: restored %d of %d manifest entries", len(seen), len(expectedByPath))
 	}
 
 	if opts.DryRun {
-		// Still validate symlink graph safety during dry-run.
 		linkMap := make(map[string]string, len(deferredLinks))
 		for _, l := range deferredLinks {
 			linkMap[l.RelPath] = filepath.ToSlash(l.LinkTarget)
 		}
 		for _, l := range deferredLinks {
 			if err := verifySymlinkGraphSafe(l.RelPath, linkMap); err != nil {
-				return nil, err
+				return "", "", nil, err
 			}
 		}
-		return report, nil
+		return "", "", report, nil
 	}
 
 	if err := restoreDeferredSymlinks(stagingDir, deferredLinks); err != nil {
-		return nil, err
+		return "", "", nil, err
 	}
 
-	if err := finalizeStagedRestore(ctx, stagingDir, manifest.SourceDataDir, opts, report); err != nil {
-		return nil, err
+	targetDir, err := prepareStagedRestore(ctx, stagingDir, manifest.SourceDataDir, opts, report)
+	if err != nil {
+		return "", "", nil, err
 	}
-	committed = true
-	return report, nil
+	keepStage = true
+	return stagingDir, targetDir, report, nil
 }
 
 func hashAsset(a CollectedAsset) (string, int64, error) {

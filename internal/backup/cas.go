@@ -513,17 +513,45 @@ func ListSnapshotsChecked(ctx context.Context, st BlobStore, passphrase string, 
 // RestoreSnapshot downloads, verifies, decrypts, and atomically restores a CAS snapshot
 // ("latest", exact ID, or unique ID prefix) into opts.TargetDataDir.
 func RestoreSnapshot(ctx context.Context, st BlobStore, snapshotRef string, opts RestoreOptions) (*RestoreReport, error) {
-	repo, km, err := openExistingRepo(ctx, st, opts.Passphrase, opts.RequireEncrypted)
+	stagingDir, targetDir, report, err := downloadAndStageSnapshot(ctx, st, snapshotRef, opts, !opts.DryRun && !opts.Force)
 	if err != nil {
 		return nil, err
+	}
+	if opts.DryRun {
+		return report, nil
+	}
+	preRestoreDir, err := swapStagedRestore(stagingDir, targetDir, opts.Force)
+	if err != nil {
+		_ = os.RemoveAll(stagingDir)
+		return nil, err
+	}
+	report.PreviousBackupDir = preRestoreDir
+	return report, nil
+}
+
+// StageSnapshotForCutover downloads, verifies, decrypts, and prepares a CAS snapshot into a sibling
+// staging directory WITHOUT stopping the live daemon yet.
+func StageSnapshotForCutover(ctx context.Context, st BlobStore, snapshotRef string, opts RestoreOptions) (string, *RestoreReport, error) {
+	opts.DryRun = false
+	stagingDir, _, report, err := downloadAndStageSnapshot(ctx, st, snapshotRef, opts, false)
+	if err != nil {
+		return "", nil, err
+	}
+	return stagingDir, report, nil
+}
+
+func downloadAndStageSnapshot(ctx context.Context, st BlobStore, snapshotRef string, opts RestoreOptions, checkDaemon bool) (string, string, *RestoreReport, error) {
+	repo, km, err := openExistingRepo(ctx, st, opts.Passphrase, opts.RequireEncrypted)
+	if err != nil {
+		return "", "", nil, err
 	}
 	snapID, err := resolveSnapshotID(ctx, st, snapshotRef)
 	if err != nil {
-		return nil, err
+		return "", "", nil, err
 	}
 	manifest, err := loadSnapshotManifest(ctx, st, repo, km, snapID)
 	if err != nil {
-		return nil, err
+		return "", "", nil, err
 	}
 
 	report := &RestoreReport{
@@ -537,15 +565,15 @@ func RestoreSnapshot(ctx context.Context, st BlobStore, snapshotRef string, opts
 	for _, e := range manifest.Entries {
 		cleanRel, err := validateRestoreRelPath(e.RelPath)
 		if err != nil {
-			return nil, err
+			return "", "", nil, err
 		}
 		if seenPaths[cleanRel] {
-			return nil, fmt.Errorf("duplicate snapshot entry %q", cleanRel)
+			return "", "", nil, fmt.Errorf("duplicate snapshot entry %q", cleanRel)
 		}
 		seenPaths[cleanRel] = true
 		if e.Kind == AssetSymlink {
 			if !isSafeSymlinkTarget(cleanRel, e.LinkTarget) {
-				return nil, fmt.Errorf("unsafe symlink %q -> %q", cleanRel, e.LinkTarget)
+				return "", "", nil, fmt.Errorf("unsafe symlink %q -> %q", cleanRel, e.LinkTarget)
 			}
 			dryLinks = append(dryLinks, deferredSymlink{RelPath: cleanRel, LinkTarget: e.LinkTarget})
 		}
@@ -557,7 +585,7 @@ func RestoreSnapshot(ctx context.Context, st BlobStore, snapshotRef string, opts
 		}
 		for _, l := range dryLinks {
 			if err := verifySymlinkGraphSafe(l.RelPath, linkMap); err != nil {
-				return nil, err
+				return "", "", nil, err
 			}
 		}
 		for _, e := range manifest.Entries {
@@ -568,28 +596,28 @@ func RestoreSnapshot(ctx context.Context, st BlobStore, snapshotRef string, opts
 				report.BytesRestored += e.Size
 			}
 		}
-		return report, nil
+		return "", "", report, nil
 	}
 
 	targetAbs, err := filepath.Abs(expandHomePath(opts.TargetDataDir))
 	if err != nil {
-		return nil, fmt.Errorf("resolve target data dir: %w", err)
+		return "", "", nil, fmt.Errorf("resolve target data dir: %w", err)
 	}
-	if !opts.Force {
+	if checkDaemon {
 		if err := CheckDaemonNotRunning(targetAbs); err != nil {
-			return nil, err
+			return "", "", nil, err
 		}
 	}
 	if err := os.MkdirAll(filepath.Dir(targetAbs), 0o755); err != nil {
-		return nil, fmt.Errorf("create target parent dir: %w", err)
+		return "", "", nil, fmt.Errorf("create target parent dir: %w", err)
 	}
 	stagingDir, err := os.MkdirTemp(filepath.Dir(targetAbs), ".axon-restore-staging-*")
 	if err != nil {
-		return nil, fmt.Errorf("create restore staging dir: %w", err)
+		return "", "", nil, fmt.Errorf("create restore staging dir: %w", err)
 	}
-	committed := false
+	keepStage := false
 	defer func() {
-		if !committed {
+		if !keepStage {
 			_ = os.RemoveAll(stagingDir)
 		}
 	}()
@@ -601,18 +629,18 @@ func RestoreSnapshot(ctx context.Context, st BlobStore, snapshotRef string, opts
 
 	zr, err := zstd.NewReader(nil)
 	if err != nil {
-		return nil, err
+		return "", "", nil, err
 	}
 	defer zr.Close()
 
 	var deferredLinks []deferredSymlink
 	for _, e := range manifest.Entries {
 		if err := ctx.Err(); err != nil {
-			return nil, err
+			return "", "", nil, err
 		}
 		rel, err := validateRestoreRelPath(e.RelPath)
 		if err != nil {
-			return nil, err
+			return "", "", nil, err
 		}
 
 		if e.Kind == AssetSymlink {
@@ -625,11 +653,11 @@ func RestoreSnapshot(ctx context.Context, st BlobStore, snapshotRef string, opts
 		}
 
 		if err := verifyNoSymlinkAncestors(stagingDir, rel); err != nil {
-			return nil, err
+			return "", "", nil, err
 		}
 		dst := filepath.Join(stagingDir, filepath.FromSlash(rel))
 		if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
-			return nil, err
+			return "", "", nil, err
 		}
 		mode := fs.FileMode(e.Mode).Perm()
 		if mode == 0 {
@@ -637,7 +665,7 @@ func RestoreSnapshot(ctx context.Context, st BlobStore, snapshotRef string, opts
 		}
 		f, err := os.OpenFile(dst, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, mode)
 		if err != nil {
-			return nil, fmt.Errorf("create %q: %w", rel, err)
+			return "", "", nil, fmt.Errorf("create %q: %w", rel, err)
 		}
 		fileHasher := sha256.New()
 		var written int64
@@ -645,17 +673,17 @@ func RestoreSnapshot(ctx context.Context, st BlobStore, snapshotRef string, opts
 			plain, err := fetchAndVerifyChunk(ctx, st, zr, encKey, cref.SHA256)
 			if err != nil {
 				_ = f.Close()
-				return nil, fmt.Errorf("restore %q chunk %s: %w", rel, cref.SHA256, err)
+				return "", "", nil, fmt.Errorf("restore %q chunk %s: %w", rel, cref.SHA256, err)
 			}
 			if _, err := f.Write(plain); err != nil {
 				_ = f.Close()
-				return nil, fmt.Errorf("write %q: %w", rel, err)
+				return "", "", nil, fmt.Errorf("write %q: %w", rel, err)
 			}
 			fileHasher.Write(plain)
 			written += int64(len(plain))
 		}
 		if err := f.Close(); err != nil {
-			return nil, err
+			return "", "", nil, err
 		}
 		_ = os.Chmod(dst, mode)
 		if e.ModTimeNS > 0 {
@@ -664,21 +692,22 @@ func RestoreSnapshot(ctx context.Context, st BlobStore, snapshotRef string, opts
 		}
 		gotFileHash := hex.EncodeToString(fileHasher.Sum(nil))
 		if e.SHA256 != "" && gotFileHash != e.SHA256 {
-			return nil, fmt.Errorf("file checksum mismatch for %q (got %s, want %s)", rel, gotFileHash, e.SHA256)
+			return "", "", nil, fmt.Errorf("file checksum mismatch for %q (got %s, want %s)", rel, gotFileHash, e.SHA256)
 		}
 		report.FilesRestored++
 		report.BytesRestored += written
 	}
 
 	if err := restoreDeferredSymlinks(stagingDir, deferredLinks); err != nil {
-		return nil, err
+		return "", "", nil, err
 	}
 
-	if err := finalizeStagedRestore(ctx, stagingDir, manifest.SourceDataDir, opts, report); err != nil {
-		return nil, err
+	targetDir, err := prepareStagedRestore(ctx, stagingDir, manifest.SourceDataDir, opts, report)
+	if err != nil {
+		return "", "", nil, err
 	}
-	committed = true
-	return report, nil
+	keepStage = true
+	return stagingDir, targetDir, report, nil
 }
 
 // VerifyReport summarizes integrity verification across a CAS repository.
